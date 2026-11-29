@@ -18,6 +18,18 @@ def _configure_windows_console() -> None:
     os.environ.setdefault("PYTHONIOENCODING", "utf-8")
     os.environ.setdefault("PYTHONUTF8", "1")
 
+    # Intel's Fortran runtime (libifcoremd.dll, loaded in-process when a tool
+    # imports MKL/sklearn) installs a console control handler that calls abort()
+    # on Ctrl+C and prints "forrtl: error (200): program aborting due to
+    # control-C event". That kills the whole process before Python's SIGINT
+    # handler can raise KeyboardInterrupt, so the REPL never reaches its own
+    # interrupt path (repl.py: auto mode prints "interrupted" and stays active).
+    # Measured 2026-11-28: Ctrl+C in the REPL exited straight to the shell with
+    # a forrtl abort instead of cancelling the turn. The RTL reads this variable
+    # when the DLL initializes; setting it here -- before any tool can load the
+    # DLL -- makes the RTL skip its handler and leaves Ctrl+C to Python.
+    os.environ.setdefault("FOR_DISABLE_CONSOLE_CTRL_HANDLER", "1")
+
     try:
         import ctypes
 
