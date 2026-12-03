@@ -53,7 +53,7 @@ async def test_solve_rejects_unverified_flag_then_completes(monkeypatch):
 
     monkeypatch.setattr("vulnclaw.agent.solver.call_llm_auto", fake_call_llm_auto)
 
-    result = await solve(agent, origin="http://t", goal="capture flag", max_steps=3)
+    result = await solve(agent, origin="http://solver-test_solve_rejects_unverifie.test", goal="capture flag", max_steps=3)
 
     assert result.completed is True
     assert "flag{real}" in result.reason
@@ -154,7 +154,7 @@ async def test_solve_stops_for_user_question(monkeypatch):
 
     monkeypatch.setattr("vulnclaw.agent.solver.call_llm_auto", fake_call_llm_auto)
 
-    result = await solve(agent, origin="http://t", goal="test target", max_steps=3)
+    result = await solve(agent, origin="http://solver-test_solve_stops_for_user_qu.test", goal="test target", max_steps=3)
 
     assert result.needs_user is True
     assert result.reason == "waiting for user input"
@@ -182,7 +182,7 @@ async def test_solve_records_step_observation(monkeypatch):
 
     monkeypatch.setattr("vulnclaw.agent.solver.call_llm_auto", fake_call_llm_auto)
 
-    result = await solve(agent, origin="http://t", goal="find vuln", max_steps=1)
+    result = await solve(agent, origin="http://solver-test_solve_records_step_obse.test", goal="find vuln", max_steps=1)
 
     assert result.completed is False
     assert result.evidence == 1
@@ -203,7 +203,7 @@ async def test_solve_context_does_not_expose_fixed_step_count(monkeypatch):
 
     await solve(
         agent,
-        origin="http://t",
+        origin="http://solver-test_solve_context_does_not_.test",
         goal="test target",
         max_steps=80,
         on_event=lambda kind, payload: seen_events.append((kind, payload)),
@@ -233,7 +233,7 @@ async def test_solve_stops_repeated_evidence_only_stall(monkeypatch):
 
     monkeypatch.setattr("vulnclaw.agent.solver.call_llm_auto", fake_call_llm_auto)
 
-    result = await solve(agent, origin="http://t", goal="capture flag", max_steps=20)
+    result = await solve(agent, origin="http://solver-test_solve_stops_repeated_ev.test", goal="capture flag", max_steps=20)
 
     assert result.needs_user is True
     assert result.reason == "stalled after repeated evidence-only turns"
