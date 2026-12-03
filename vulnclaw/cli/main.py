@@ -172,6 +172,11 @@ from vulnclaw.cli.evidence_cmd import evidence_app  # noqa: E402
 
 app.add_typer(evidence_app, name="evidence")
 
+# ── Coordinator sub-command group（多人共用看板：认领 / 死路交接 / flag 查重）──
+from vulnclaw.cli.commands_coordinator import coord_app  # noqa: E402
+
+app.add_typer(coord_app, name="coordinator")
+
 
 # ── 编排命令族（cli/commands_run.py）—— 注册 + 原样 re-export ───────────────
 from vulnclaw.cli.commands_run import (  # noqa: F401 — re-export

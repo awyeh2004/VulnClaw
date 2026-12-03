@@ -1,0 +1,246 @@
+"""Client behaviour under failure, plus a two-member end-to-end run.
+
+The asymmetry under test:
+
+* ``claim`` raises when the board is unreachable (refuse to start work that
+  cannot be recorded);
+* ``release``/``record_finding`` spool to disk instead (never lose a ruled-out
+  list to a network blip).
+"""
+
+from __future__ import annotations
+
+import json
+import socket
+import threading
+import time
+
+import httpx
+import pytest
+
+from vulnclaw.coordinator.client import (
+    CoordinatorClient,
+    CoordinatorUnavailable,
+    Heartbeat,
+    from_env,
+)
+from vulnclaw.coordinator.server import create_app
+from vulnclaw.coordinator.store import CoordinatorStore
+
+TOKEN = "e2e-token"
+
+
+# ── failure asymmetry ──────────────────────────────────────────────────────
+
+
+def _dead_url() -> str:
+    """A URL that refuses connections: bind, learn the port, close."""
+    sock = socket.socket()
+    sock.bind(("127.0.0.1", 0))
+    port = sock.getsockname()[1]
+    sock.close()
+    return f"http://127.0.0.1:{port}"
+
+
+def test_claim_fails_closed(tmp_path):
+    client = CoordinatorClient(_dead_url(), TOKEN, owner="a@b", spool_dir=tmp_path, timeout=1.0)
+    with pytest.raises(CoordinatorUnavailable):
+        client.claim("ctfd:281", angle="x")
+    client.close()
+
+
+def test_release_spools_instead_of_raising(tmp_path):
+    client = CoordinatorClient(_dead_url(), TOKEN, owner="a@b", spool_dir=tmp_path, timeout=1.0)
+    result = client.release("ctfd:281", state="abandoned", ruled_out=["replay impossible"])
+    assert "spooled" in result
+    files = list(tmp_path.glob("*.json"))
+    assert len(files) == 1
+    entry = json.loads(files[0].read_text(encoding="utf-8"))
+    assert entry["endpoint"] == "release"
+    assert entry["payload"]["ruled_out"] == ["replay impossible"]
+    client.close()
+
+
+def test_registration_failure_does_not_stop_a_run(tmp_path):
+    client = CoordinatorClient(_dead_url(), TOKEN, owner="a@b", spool_dir=tmp_path, timeout=1.0)
+    assert client.register_challenge("ctfd:281", name="Frame") == {}
+    client.close()
+
+
+def test_a_bad_token_is_reported_as_an_auth_problem(tmp_path):
+    client = CoordinatorClient(_dead_url(), TOKEN, owner="a@b", spool_dir=tmp_path, timeout=1.0)
+    client.close()
+    # Simulate the server answering 401 rather than not answering at all.
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(401, json={"detail": "bad token"})
+
+    client = CoordinatorClient(
+        "http://board.test", "wrong", owner="a@b", spool_dir=tmp_path, transport=httpx.MockTransport(handler)
+    )
+    with pytest.raises(CoordinatorUnavailable) as exc:
+        client.claim("ctfd:281")
+    assert "token" in str(exc.value).lower()
+    client.close()
+
+
+def test_heartbeat_gives_up_after_two_failed_renewals():
+    class NoRenew:
+        def __init__(self) -> None:
+            self.calls = 0
+
+        def renew(self, key, lease_id, ttl_s=300):
+            self.calls += 1
+            return False
+
+    lost = []
+    stub = NoRenew()
+    beat = Heartbeat(stub, "k", "l", ttl_s=3, interval=0.05, on_lost=lambda: lost.append(1))
+    beat.start()
+    deadline = time.time() + 3
+    while not beat.lost and time.time() < deadline:
+        time.sleep(0.02)
+    beat.stop()
+    assert beat.lost is True
+    assert lost == [1]
+    assert stub.calls == 2
+
+
+def test_heartbeat_counts_successful_beats():
+    class Always:
+        def __init__(self) -> None:
+            self.calls = 0
+
+        def renew(self, key, lease_id, ttl_s=300):
+            self.calls += 1
+            return True
+
+    stub = Always()
+    beat = Heartbeat(stub, "k", "l", ttl_s=3, interval=0.05)
+    beat.start()
+    time.sleep(0.3)
+    beat.stop()
+    assert beat.beats >= 2
+    assert beat.lost is False
+
+
+# ── end to end: two members, one board ─────────────────────────────────────
+
+
+class _Server:
+    """uvicorn in a daemon thread on a pre-bound socket (no port race)."""
+
+    def __init__(self, app) -> None:
+        import uvicorn
+
+        sock = socket.socket()
+        sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        sock.bind(("127.0.0.1", 0))
+        sock.listen(128)
+        self.port = sock.getsockname()[1]
+        self._server = uvicorn.Server(uvicorn.Config(app, log_level="error"))
+        self._thread = threading.Thread(
+            target=self._server.run, kwargs={"sockets": [sock]}, daemon=True
+        )
+
+    def __enter__(self) -> str:
+        self._thread.start()
+        deadline = time.time() + 10
+        while not self._server.started and time.time() < deadline:
+            time.sleep(0.01)
+        assert self._server.started, "coordinator did not start"
+        return f"http://127.0.0.1:{self.port}"
+
+    def __exit__(self, *exc) -> None:
+        self._server.should_exit = True
+        self._thread.join(timeout=5)
+
+
+@pytest.fixture()
+def board_url(tmp_path):
+    store = CoordinatorStore(tmp_path / "live.db")
+    store.upsert_challenge("ctfd:281", name="Frame", points="993")
+    with _Server(create_app(store, token=TOKEN)) as url:
+        yield url
+
+
+def test_two_members_inherit_rather_than_duplicate(board_url, tmp_path):
+    alice = CoordinatorClient(board_url, TOKEN, owner="alice@pc1", spool_dir=tmp_path / "a")
+    bob = CoordinatorClient(board_url, TOKEN, owner="bob@pc2", spool_dir=tmp_path / "b")
+
+    first = alice.claim("ctfd:281", angle="rdc chunk parse", ttl_s=30)
+    assert first.granted
+    alice.release(
+        "ctfd:281",
+        lease_id=first.claim.lease_id,
+        state="abandoned",
+        verdict="stalled",
+        ruled_out=["renderdoc replay impossible: Intel lacks VK_KHR_deferred_host_operations"],
+        next_hint="parse the chunk stream directly",
+        tool_calls=412,
+    )
+
+    second = bob.claim("ctfd:281", angle="rdc chunk parse")
+    assert second.granted, "an abandoned challenge must be takeable"
+    assert len(second.inherited) == 1
+    assert "VK_KHR_deferred_host_operations" in second.inherited[0].ruled_out[0]
+
+    alice.close()
+    bob.close()
+
+
+def test_parallel_claims_on_different_angles_both_live(board_url, tmp_path):
+    alice = CoordinatorClient(board_url, TOKEN, owner="alice@pc1", spool_dir=tmp_path / "a")
+    bob = CoordinatorClient(board_url, TOKEN, owner="bob@pc2", spool_dir=tmp_path / "b")
+
+    assert alice.claim("ctfd:281", angle="rdc chunk parse").granted
+    outcome = bob.claim("ctfd:281", angle="vision ocr on thumbnail")
+    assert outcome.granted
+    assert outcome.warnings and "alice@pc1" in outcome.warnings[0]
+
+    board = alice.board()
+    entry = next(e for e in board if e["key"] == "ctfd:281")
+    assert {c["owner"] for c in entry["live_claims"]} == {"alice@pc1", "bob@pc2"}
+
+    alice.close()
+    bob.close()
+
+
+def test_spooled_release_is_replayed_when_the_board_returns(board_url, tmp_path):
+    offline = CoordinatorClient(_dead_url(), TOKEN, owner="alice@pc1", spool_dir=tmp_path, timeout=1.0)
+    offline.release("ctfd:281", state="abandoned", ruled_out=["found while offline"])
+    offline.close()
+    assert len(list(tmp_path.glob("*.json"))) == 1
+
+    # Same spool, a board that answers: the pending round is delivered.
+    online = CoordinatorClient(board_url, TOKEN, owner="alice@pc1", spool_dir=tmp_path)
+    assert online.flush_spool() == 1
+    assert list(tmp_path.glob("*.json")) == []
+    bob = CoordinatorClient(board_url, TOKEN, owner="bob@pc2", spool_dir=tmp_path / "b")
+    inherited = bob.claim("ctfd:281", angle="whatever")
+    assert inherited.inherited and inherited.inherited[0].ruled_out == ["found while offline"]
+    online.close()
+    bob.close()
+
+
+def test_flag_dedupe_over_the_wire(board_url, tmp_path):
+    alice = CoordinatorClient(board_url, TOKEN, owner="alice@pc1", spool_dir=tmp_path / "a")
+    bob = CoordinatorClient(board_url, TOKEN, owner="bob@pc2", spool_dir=tmp_path / "b")
+
+    assert alice.record_finding("cratectf{six}", challenge_key="ctfd:281", accepted=True)["recorded"]
+    second = bob.record_finding("cratectf{six}", challenge_key="ctfd:281")
+    assert second["recorded"] is False
+    assert second["duplicate_of"]["submitted_by"] == "alice@pc1"
+
+    alice.close()
+    bob.close()
+
+
+def test_from_env_reads_the_three_variables(monkeypatch, tmp_path):
+    monkeypatch.setenv("VULNCLAW_COORDINATOR_URL", "http://board.test")
+    monkeypatch.setenv("VULNCLAW_COORDINATOR_TOKEN", "tok")
+    monkeypatch.setenv("VULNCLAW_COORDINATOR_OWNER", "carol@pc3")
+    client = from_env(spool_dir=tmp_path)
+    assert client.base_url == "http://board.test"
+    assert client.token == "tok"
+    assert client.owner == "carol@pc3"
+    client.close()

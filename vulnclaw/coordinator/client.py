@@ -1,0 +1,383 @@
+"""Coordinator client with the failure asymmetry that keeps a match running.
+
+* **Claiming fails closed.** If a member cannot reach the board, it must not
+  start work it cannot record -- that is how two people end up on one challenge
+  with neither one's dead ends visible.
+* **Finishing fails open.** A run that already holds a lease keeps working when
+  the board vanishes mid-flight, and its release is spooled to disk and replayed
+  later. Losing that round would throw away the expensive part: the ruled-out
+  list.
+
+The heartbeat thread renews at a third of the TTL in the background. It never
+raises: a lapsed lease costs the member a re-claim, while a crashing heartbeat
+would kill a run that is still doing useful work.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import threading
+import time
+import uuid
+from pathlib import Path
+from typing import Any, Callable, Optional
+
+import httpx
+
+from vulnclaw.coordinator.models import (
+    Claim,
+    ClaimOutcome,
+    Round,
+    default_owner,
+    flag_hash,
+)
+
+
+class CoordinatorUnavailable(RuntimeError):
+    """Transport-level failure. Callers decide the policy; see module docstring."""
+
+
+class CoordinatorAuthError(CoordinatorUnavailable):
+    """The board answered, but rejected our token."""
+
+
+class CoordinatorClient:
+    def __init__(
+        self,
+        base_url: str,
+        token: str,
+        *,
+        owner: str = "",
+        spool_dir: str | Path | None = None,
+        timeout: float = 10.0,
+        transport: Optional[httpx.BaseTransport] = None,
+    ) -> None:
+        self.base_url = (base_url or "").rstrip("/")
+        self.token = token or ""
+        self.owner = owner or default_owner()
+        self.timeout = timeout
+        self._transport = transport
+        if spool_dir is None:
+            from vulnclaw.config.settings import CONFIG_DIR
+
+            spool_dir = CONFIG_DIR / "coordinator_spool"
+        self.spool_dir = Path(spool_dir)
+        self._client = httpx.Client(
+            base_url=self.base_url,
+            headers={"Authorization": f"Bearer {self.token}"},
+            timeout=timeout,
+            transport=transport,
+        )
+
+    # ── transport ──────────────────────────────────────────────────────────
+
+    def _call(self, method: str, path: str, payload: Any = None, params: Any = None) -> Any:
+        try:
+            response = self._client.request(method, path, json=payload, params=params)
+        except httpx.HTTPError as exc:
+            raise CoordinatorUnavailable(f"{method} {path} failed: {exc}") from exc
+        if response.status_code in (401, 403):
+            raise CoordinatorAuthError(
+                f"coordinator rejected the token ({response.status_code}); "
+                "check VULNCLAW_COORDINATOR_TOKEN"
+            )
+        if response.status_code >= 400:
+            detail = ""
+            try:
+                detail = str(response.json().get("detail", ""))
+            except Exception:
+                detail = response.text[:200]
+            raise CoordinatorUnavailable(f"{method} {path} -> {response.status_code}: {detail}")
+        if not response.content:
+            return None
+        return response.json()
+
+    def close(self) -> None:
+        self._client.close()
+
+    def __enter__(self) -> "CoordinatorClient":
+        return self
+
+    def __exit__(self, *exc) -> None:
+        self.close()
+
+    # ── challenges ─────────────────────────────────────────────────────────
+
+    def register_challenge(self, key: str, **fields: Any) -> dict[str, Any]:
+        """Register/refresh. Best-effort: registration is not work, so a network
+        blip here must not stop a run that is otherwise ready to go."""
+        try:
+            result = self._call("POST", "/challenges", {"key": key, **fields})
+            self.flush_spool()
+            return result or {}
+        except CoordinatorUnavailable:
+            return {}
+
+    def board(self) -> list[dict[str, Any]]:
+        return self._call("GET", "/board") or []
+
+    def suggest(self, *, limit: int = 3, category: str = "", owner: str = "") -> list[dict[str, Any]]:
+        """Ranked next-work list. Your own claims do not count as 'taken'."""
+        params = {
+            "limit": int(limit),
+            "category": category or "",
+            "owner": owner or self.owner,
+        }
+        return self._call("GET", "/suggest", params=params) or []
+
+    def stats(self) -> dict[str, Any]:
+        return self._call("GET", "/stats") or {}
+
+    def challenge(self, key: str) -> dict[str, Any]:
+        return self._call("GET", f"/challenges/{key}") or {}
+
+    # ── leases ─────────────────────────────────────────────────────────────
+
+    def claim(
+        self, key: str, *, angle: str = "", ttl_s: int = 300, force: bool = False
+    ) -> ClaimOutcome:
+        """Fail-closed: raises :class:`CoordinatorUnavailable` rather than guessing."""
+        raw = self._call(
+            "POST", "/claim", {"key": key, "owner": self.owner, "angle": angle, "ttl_s": ttl_s, "force": force}
+        )
+        self.flush_spool()
+        return _outcome(raw)
+
+    def renew(self, key: str, lease_id: str, *, ttl_s: int = 300) -> bool:
+        """Never raises: a lost heartbeat degrades to a lost lease."""
+        try:
+            raw = self._call(
+                "POST", "/renew", {"key": key, "owner": self.owner, "lease_id": lease_id, "ttl_s": ttl_s}
+            )
+            return bool((raw or {}).get("renewed"))
+        except CoordinatorUnavailable:
+            return False
+
+    def release(
+        self,
+        key: str,
+        *,
+        lease_id: str = "",
+        state: str = "",
+        verdict: str = "",
+        blocked_at: str = "",
+        ruled_out: Optional[list[str]] = None,
+        next_hint: str = "",
+        tool_calls: int = 0,
+        tokens: int = 0,
+        wall_min: int = 0,
+    ) -> dict[str, Any]:
+        """Publish the round. Spools to disk when the board is unreachable."""
+        payload = {
+            "key": key,
+            "owner": self.owner,
+            "lease_id": lease_id,
+            "state": state,
+            "verdict": verdict,
+            "blocked_at": blocked_at,
+            "ruled_out": list(ruled_out or []),
+            "next_hint": next_hint,
+            "tool_calls": int(tool_calls),
+            "tokens": int(tokens),
+            "wall_min": int(wall_min),
+        }
+        try:
+            result = self._call("POST", "/release", payload) or {}
+            self.flush_spool()
+            return result
+        except CoordinatorUnavailable as exc:
+            path = self._spool("release", payload)
+            return {"spooled": str(path), "note": f"board unreachable ({exc}); release spooled"}
+
+    # ── findings ───────────────────────────────────────────────────────────
+
+    def record_finding(
+        self,
+        flag: str,
+        *,
+        challenge_key: str,
+        accepted: Optional[bool] = None,
+    ) -> dict[str, Any]:
+        """Record a flag. ``duplicate_of`` in the answer means someone beat us to it.
+
+        This is the dedupe check: it is a write, because "has anyone submitted
+        this?" can only be answered by the board that holds the hashes -- and the
+        write is idempotent, so asking and claiming are the same call.
+        """
+        payload = {
+            "flag": flag,
+            "challenge_key": challenge_key,
+            "submitted_by": self.owner,
+            "accepted": accepted,
+        }
+        try:
+            result = self._call("POST", "/findings", payload) or {}
+            self.flush_spool()
+            return result
+        except CoordinatorUnavailable as exc:
+            path = self._spool("findings", payload)
+            return {"spooled": str(path), "note": f"board unreachable ({exc}); finding spooled"}
+
+    # ── spool ──────────────────────────────────────────────────────────────
+
+    def _spool(self, endpoint: str, payload: dict[str, Any]) -> Path:
+        self.spool_dir.mkdir(parents=True, exist_ok=True)
+        name = f"{int(time.time())}-{uuid.uuid4().hex[:8]}-{endpoint}.json"
+        path = self.spool_dir / name
+        tmp = path.with_suffix(".tmp")
+        tmp.write_text(json.dumps({"endpoint": endpoint, "payload": payload}, ensure_ascii=False), encoding="utf-8")
+        tmp.replace(path)
+        return path
+
+    def flush_spool(self) -> int:
+        """Replay spooled writes. Returns how many were delivered.
+
+        Stops at the first failure so a flapping network does not turn into a
+        tight retry loop against the board.
+        """
+        if not self.spool_dir.is_dir():
+            return 0
+        sent = 0
+        for path in sorted(self.spool_dir.glob("*.json")):
+            try:
+                entry = json.loads(path.read_text(encoding="utf-8"))
+                endpoint = entry.get("endpoint") or "release"
+                payload = entry.get("payload") or {}
+            except Exception:
+                path.unlink(missing_ok=True)
+                continue
+            try:
+                self._call("POST", f"/{endpoint}", payload)
+            except CoordinatorUnavailable:
+                break
+            path.unlink(missing_ok=True)
+            sent += 1
+        return sent
+
+
+# ── heartbeat ──────────────────────────────────────────────────────────────
+
+
+class Heartbeat:
+    """Background lease renewal.
+
+    ``interval`` defaults to a third of the TTL: enough margin that one dropped
+    beat does not expire the lease, few enough that a real crash is noticed in
+    minutes rather than after the match.
+    """
+
+    def __init__(
+        self,
+        client: CoordinatorClient,
+        key: str,
+        lease_id: str,
+        *,
+        ttl_s: int = 300,
+        interval: Optional[float] = None,
+        on_lost: Optional[Callable[[], None]] = None,
+    ) -> None:
+        self.client = client
+        self.key = key
+        self.lease_id = lease_id
+        self.ttl_s = ttl_s
+        self.interval = interval if interval is not None else max(5.0, ttl_s / 3.0)
+        self.on_lost = on_lost
+        self._stop = threading.Event()
+        self._thread: Optional[threading.Thread] = None
+        self.lost = False
+        self.beats = 0
+
+    def _run(self) -> None:
+        while not self._stop.wait(self.interval):
+            if self.client.renew(self.key, self.lease_id, ttl_s=self.ttl_s):
+                self.beats += 1
+                continue
+            # One failure is expected on a flaky link; two in a row means the
+            # lease is gone and the caller should know.
+            if self._stop.wait(self.interval):
+                return
+            if self.client.renew(self.key, self.lease_id, ttl_s=self.ttl_s):
+                self.beats += 1
+                continue
+            self.lost = True
+            if self.on_lost is not None:
+                try:
+                    self.on_lost()
+                except Exception:
+                    pass
+            return
+
+    def start(self) -> "Heartbeat":
+        self._thread = threading.Thread(target=self._run, name="coordinator-heartbeat", daemon=True)
+        self._thread.start()
+        return self
+
+    def stop(self) -> None:
+        self._stop.set()
+        if self._thread is not None:
+            self._thread.join(timeout=2.0)
+
+    def __enter__(self) -> "Heartbeat":
+        return self.start()
+
+    def __exit__(self, *exc) -> None:
+        self.stop()
+
+
+# ── helpers ────────────────────────────────────────────────────────────────
+
+
+_CLAIM_FIELDS = frozenset(
+    {"challenge_key", "owner", "angle", "lease_id", "granted_at", "heartbeat_at", "ttl_s", "status"}
+)
+_ROUND_FIELDS = frozenset(
+    {
+        "challenge_key",
+        "owner",
+        "verdict",
+        "blocked_at",
+        "ruled_out",
+        "next_hint",
+        "tool_calls",
+        "tokens",
+        "wall_min",
+        "recorded_at",
+    }
+)
+
+
+def _model(cls, raw: Optional[dict[str, Any]], allowed: frozenset[str]):
+    """Build a dataclass from a wire dict, ignoring server-side extras.
+
+    The server adds computed fields (``expires_at``) that the dataclass does not
+    declare; passing them through would raise TypeError on every claim.
+    """
+    if not raw:
+        return None
+    return cls(**{k: v for k, v in raw.items() if k in allowed})
+
+
+def _outcome(raw: dict[str, Any]) -> ClaimOutcome:
+    return ClaimOutcome(
+        granted=bool(raw.get("granted")),
+        reason=str(raw.get("reason", "")),
+        claim=_model(Claim, raw.get("claim"), _CLAIM_FIELDS),
+        others=[c for c in (_model(Claim, o, _CLAIM_FIELDS) for o in raw.get("others") or []) if c],
+        inherited=[
+            r for r in (_model(Round, o, _ROUND_FIELDS) for o in raw.get("inherited") or []) if r
+        ],
+        warnings=list(raw.get("warnings") or []),
+    )
+
+
+def from_env(**kwargs: Any) -> CoordinatorClient:
+    """Build from ``VULNCLAW_COORDINATOR_URL`` / ``_TOKEN`` / ``_OWNER``."""
+    url = os.environ.get("VULNCLAW_COORDINATOR_URL", "").strip()
+    token = os.environ.get("VULNCLAW_COORDINATOR_TOKEN", "").strip()
+    owner = os.environ.get("VULNCLAW_COORDINATOR_OWNER", "").strip()
+    return CoordinatorClient(url, token, owner=owner, **kwargs)
+
+
+def configured() -> bool:
+    return bool(os.environ.get("VULNCLAW_COORDINATOR_URL", "").strip())
