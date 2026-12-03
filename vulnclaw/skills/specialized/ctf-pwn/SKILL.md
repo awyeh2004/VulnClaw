@@ -40,6 +40,26 @@ shared_references:
 | 静态链接 | 自己拼 syscall gadget，别找 libc |
 | 一次只能改一两个字节 | 部分覆写返回地址低字节（ASLR 页对齐 → 12 位不变）；必要时爆破 |
 
+## 有堆写、但"找不到劫持点"时：间接调用面菜单
+
+glibc ≥ 2.34 移除了 `__free_hook`/`__malloc_hook`，于是"能写 libc 全局指针"这一步经常被判成
+无用。**宣判"没有代码调用"之前，逐项过这张表**——它们都是"数据被当函数指针用"的位置：
+
+| 面 | 怎么用 | 前置条件 |
+|---|---|---|
+| `__printf_function_table` + `__printf_arginfo_table`（**House of Husk**） | large bin attack 把两个全局指针改写成堆地址 → 堆上伪造 `table[spec]`/`arginfo[spec]` = win → 程序下一次 `printf` 用该 specifier 即调 win | 有堆写原语 + 程序里有 `printf`（`%p`/`%d` 都行） |
+| `atexit` / `__exit_funcs` | 改函数表指针 → 退出时调用 | 通常要 PTR_MANGLE（有泄漏就行） |
+| C++ vtable | 改对象 vptr → 虚调用 | C++ 目标 |
+| locale / `strftime` specifiers | 同 printf 思路 | 有格式化时间输出 |
+| TLS `dtor_list` / `__call_tls_dtors` | 线程退出时调用 | 能写 TLS |
+
+配套纪律：
+- **能写 libc 的全局指针 = 能执行**。别因为"堆指针没被直接调用"就放弃。
+- large bin attack 在现代 glibc 仍可用（2.39 实测），只需 `bk_nextsize` 链上的检查通过。
+- **先数 malloc 次数上限**（例如 create 上限 6 = 6 次分配）：把 n 次 sort（delete+create 成对）
+  的预算算清楚再动手，否则原语到位也塞不进限额。
+- `%p` 泄漏与"触发 printf"往往在同一处（菜单里的打印选项），先确认它走的是哪个 printf。
+
 ## 纪律：本地先跑通，再打远程
 
 远程服务通常是单连接 + 短 alarm，盲试会烧掉机会。用 `pwn_local_replay` 对本地二进制反复调，

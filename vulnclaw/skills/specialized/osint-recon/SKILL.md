@@ -1,6 +1,6 @@
 ---
 name: osint-recon
-description: OSINT 开源情报收集知识库 — 四维信息收集模型（服务器→网站→域名→人员），维度四（人员信息）条件触发
+description: OSINT 开源情报收集知识库 — 四维信息收集模型（服务器→网站→域名→人员）、地理定位（照片/视频钉点：唯一性地名→工商库求交→影子定时）、维度四（人员信息）条件触发
 routing:
   phases: [recon]
   task_types: [osint, recon]
@@ -91,6 +91,7 @@ routing:
 | OSINT 工具使用 | `osint-toolkit.md` | crt.sh、GitHub API、搜索引擎 dork、旁站/C段/ICP |
 | 社会工程信息汇总 | `social-engineering-intel.md` | 人物画像、关系网络、信息交叉验证 |
 | 侦察报告模板 | `recon-report-template.md` | 标准 Markdown 报告格式（四维度） |
+| **地理定位（照片/视频钉点）** | `geo-location.md` | 唯一性地名→区域→地点；工商库求交（"公司只在某省"）；影子反推小时；文化标志物检索；binwalk 出的图可能是图例 |
 
 ## ⭐ 常用提取代码片段
 
