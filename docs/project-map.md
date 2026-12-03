@@ -3,7 +3,7 @@
 > 定位：AI 驱动的渗透测试 / CTF 解题 CLI（`vulnclaw`，v0.3.9，Python ≥3.10，typer + FastAPI）。
 > 本文档描述 aw 分支当前形态（含平台适配层、solve 引擎与安全边界），供会话/成员快速定位代码。
 
-## 1. 顶层包地图（`vulnclaw/`，共 20 个子包 ~10.3 万行）
+## 1. 顶层包地图（`vulnclaw/`，共 21 个子包 ~10.3 万行）
 
 | 包 | 职责 | 关键文件 |
 |---|---|---|
@@ -14,6 +14,7 @@
 | `gcs_platform/` | 西湖论剑 agent API 集成（同上） | — |
 | `web/` | Web UI 后端（FastAPI），复用同一核心 | `app.py` |
 | `mcp/` | MCP 协议集成：内置 server 注册、生命周期、路由 | `lifecycle.py`(2459L) |
+| `coordinator/` | **多人协作看板**（新，默认不启用）：跨机题目认领、死路交接、flag 查重。设了 `VULNCLAW_COORDINATOR_URL` 才生效 | `store.py`(734L 租约/看板语义)、`client.py`、`hook.py`(solve 桥接)、`tools.py`(agent 工具面)、`server.py`(FastAPI)；说明见 [coordinator.md](coordinator.md) |
 | `skills/` | 知识技能库：60 个 specialized + core 方法论 7 篇 | `dispatcher.py`、`routing.py`、`loader.py` |
 | `config/` | 配置模型与加载（yaml + env） | `schema.py`(1303L)、`settings.py` |
 | `kb/` | 安全知识库（CVE/技巧/工具情报，中文感知检索） | — |
