@@ -42,6 +42,11 @@ class TestStopReasonEnum:
             "token_budget",
             "runaway",
             "lock_held",
+            # 2026-12-03: the shared board refused the run because a teammate
+            # holds this challenge on the same angle. Kept distinct from
+            # lock_held — the holder may be on another machine, where "go kill
+            # that process" is useless advice.
+            "coordinator_conflict",
             "stall_evidence_only",
             "stall_no_action",
             "stall_path",

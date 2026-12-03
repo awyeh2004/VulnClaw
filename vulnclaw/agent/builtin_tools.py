@@ -1175,6 +1175,18 @@ async def execute_mcp_tool(agent: AgentContext, tool_name: str, args: dict[str, 
         except Exception as e:
             return f"[!] blackboard 工具执行错误: {e}"
 
+    # ── Shared team board (coordinator) ──
+    # Board calls are HTTP; run them off the loop so a slow board cannot stall the
+    # agent's tool round (and a dead one costs one timeout, not a frozen run).
+    if tool_name in ("coordinator_next", "coordinator_board", "coordinator_claim",
+                     "coordinator_release", "coordinator_check_flag"):
+        try:
+            from vulnclaw.coordinator.tools import dispatch_coordinator_tool
+
+            return await asyncio.to_thread(dispatch_coordinator_tool, tool_name, args)
+        except Exception as e:
+            return f"[!] coordinator 工具执行错误: {type(e).__name__}: {e}"
+
     # ── Solve playbooks (reusable attack recipes) ──
     if tool_name in ("lookup_playbook", "save_playbook"):
         try:
@@ -2195,6 +2207,20 @@ def build_openai_tools(
 
     for tool in intel_tool_schemas():
         append_tool(tool)
+
+    # ── Shared team board (only when a coordinator is configured) ────
+    # Conditional on purpose: five schemas are dead weight in the prompt for every
+    # single-player run. The board is opt-in infrastructure, so its tools are too.
+    try:
+        from vulnclaw.coordinator.tools import build_tool_schemas as _coord_schemas
+        from vulnclaw.coordinator.tools import is_configured as _coord_configured
+
+        if _coord_configured():
+            for tool in _coord_schemas():
+                append_tool(tool)
+    except Exception:
+        # A broken coordinator import must never cost the agent its tool set.
+        pass
 
     # ── WebMap site-structure recorder tools ─────────────────────────
     append_tool(

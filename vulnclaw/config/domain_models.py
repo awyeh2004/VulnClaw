@@ -378,6 +378,12 @@ class StopReason(str, Enum):
     RUNAWAY = "runaway"
     #: Refused before the loop could start.
     LOCK_HELD = "lock_held"
+    #: Refused by the shared board: a teammate already holds this challenge on
+    #: the same angle. Distinct from ``LOCK_HELD`` because the fix is different
+    #: (coordinate with the teammate, or declare a different angle) and because
+    #: the holder may be on another machine, where "go kill that process" is
+    #: useless advice.
+    COORDINATOR_CONFLICT = "coordinator_conflict"
     #: Stall guards (each names the measured failure shape it caught).
     STALL_EVIDENCE_ONLY = "stall_evidence_only"
     STALL_NO_ACTION = "stall_no_action"

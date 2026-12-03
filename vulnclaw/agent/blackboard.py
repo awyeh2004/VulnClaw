@@ -370,6 +370,20 @@ class Blackboard:
         """Angles not yet tried (PROPOSED status)."""
         return [n for n in self._nodes.values() if n.type == NodeType.ANGLE and n.status == NodeStatus.PROPOSED]
 
+    def missed_angles(self) -> list[BlackboardNode]:
+        """Angles registered, tried, and closed as dead ends (CHALLENGED).
+
+        This is the half a teammate needs most: not "what was I doing" but
+        "what did I already prove does not work". Read by
+        :mod:`vulnclaw.coordinator.hook` when a run finishes, so the next owner
+        inherits the dead ends without anyone retyping the list.
+        """
+        return [
+            n
+            for n in self._nodes.values()
+            if n.type == NodeType.ANGLE and n.status == NodeStatus.CHALLENGED
+        ]
+
     def validate_dag(self) -> list[str]:
         """Structural integrity checks on the blackboard reasoning graph.
 

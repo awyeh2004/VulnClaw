@@ -47,6 +47,10 @@ from vulnclaw.agent.subagent.solve import (
 )
 from vulnclaw.agent.think_filter import strip_think_tags
 from vulnclaw.config.domain_models import StopReason
+# Imported at module level on purpose: importing a package for the first time
+# runs on the event loop, and this repo has tests that fail when the solve path
+# does measurable work there (test_playbook_goal_identity, streaming timing).
+from vulnclaw.coordinator.hook import maybe_claim
 from vulnclaw.utils.atomic_write import replace_with_retry
 
 if TYPE_CHECKING:
@@ -3216,8 +3220,31 @@ async def solve(
             evidence=0,
             agent_state=agent.context.state.agent_state,
         )
+    # Cross-machine claim. Opt-in: ``hook.maybe_claim`` returns None unless
+    # ``VULNCLAW_COORDINATOR_URL`` is configured, so the default path is
+    # unchanged. Placed *after* the local lock (two runs on this machine should
+    # never even talk to the board) and *inside* the try, so every return path
+    # still releases the local lock.
+    coord = None
     try:
-        return await _solve_impl(
+        coord = maybe_claim(origin, goal)
+        if coord is not None and coord.refused:
+            blocked_reason = coord.reason
+            try:
+                agent.context.state.agent_state.complete_reason = blocked_reason
+                agent.context.state.agent_state.stop_reason = (
+                    StopReason.COORDINATOR_CONFLICT.value
+                )
+            except Exception:
+                pass
+            return SolveResult(
+                completed=False,
+                reason=blocked_reason,
+                steps=0,
+                evidence=0,
+                agent_state=agent.context.state.agent_state,
+            )
+        result = await _solve_impl(
             agent,
             origin=origin,
             goal=goal,
@@ -3227,7 +3254,31 @@ async def solve(
             stream_sink=stream_sink,
             on_event=on_event,
         )
+    except BaseException as exc:
+        # Includes KeyboardInterrupt: the run's dead ends are worth publishing
+        # even when a human stopped it.
+        if coord is not None:
+            coord.finish(
+                completed=False,
+                stop_reason=StopReason.FINALIZE_ERROR.value,
+                reason=f"crashed: {type(exc).__name__}: {exc}",
+                runtime=getattr(agent, "runtime", None),
+            )
+        raise
+    else:
+        if coord is not None:
+            coord.finish(
+                completed=result.completed,
+                stop_reason=getattr(result.agent_state, "stop_reason", "") or "",
+                reason=result.reason,
+                steps=result.steps,
+                evidence=result.evidence,
+                runtime=getattr(agent, "runtime", None),
+            )
+        return result
     finally:
+        if coord is not None:
+            coord.close()
         _release_solve_lock(origin)
         await shutdown_subagents(agent)
 

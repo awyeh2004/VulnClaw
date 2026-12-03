@@ -32,6 +32,11 @@ from dataclasses import dataclass
 FILE_READ = "file_read"
 FILE_WRITE = "file_write"
 LOCAL_STATE = "local_state_write"
+#: Writes/reads the shared team board (coordinator). Not ``local_state``:
+#: the data outlives this run and is visible to other members, so an operator
+#: reading "what did this run change" needs it named separately. Still
+#: ``touches_target=False`` -- the board is our infrastructure, not the target.
+TEAM_BOARD = "team_board"
 PROCESS_EXEC = "process_exec"
 NETWORK_PROBE = "network_probe"
 AUTH_ATTEMPT = "auth_attempt"
@@ -69,6 +74,12 @@ EFFECTS: dict[str, ToolEffect] = {
     "vault_status": _e(FILE_READ, touches=False),
     "vault_search": _e(FILE_READ, touches=False),
     "blackboard_summary": _e(LOCAL_STATE, touches=False),
+    # ── Shared team board: network calls to the coordinator, never to the target ──
+    "coordinator_next": _e(TEAM_BOARD, touches=False, note="读取共享看板，不触碰目标"),
+    "coordinator_board": _e(TEAM_BOARD, touches=False, note="读取共享看板，不触碰目标"),
+    "coordinator_claim": _e(TEAM_BOARD, touches=False, note="只写协调器；不碰目标"),
+    "coordinator_release": _e(TEAM_BOARD, touches=False, note="只写协调器；不碰目标"),
+    "coordinator_check_flag": _e(TEAM_BOARD, touches=False, note="只写协调器（flag 哈希）；不碰目标"),
     "lookup_playbook": _e(FILE_READ, touches=False),
     "libc_lookup": _e(FILE_READ, touches=False),
     # ── Local reasoning state: writes only to this run's own store ────
