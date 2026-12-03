@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import hashlib
+import re
 from enum import Enum
 from typing import Any, Optional
 
@@ -30,6 +32,21 @@ class MCPToolSchema(BaseModel):
         description="JSON Schema for tool input",
     )
     server_name: str = Field(description="Owning MCP server name")
+    runtime_name: str = Field(
+        default="",
+        description=(
+            "Name the owning server expects. Differs from ``name`` when two "
+            "servers expose the same tool and one was qualified with a server "
+            "prefix, or when a project alias maps a runtime name."
+        ),
+    )
+    read_only: bool = Field(
+        default=False,
+        description=(
+            "Owning server's readOnlyHint. Only read-only tools may share one "
+            "in-flight call for identical arguments."
+        ),
+    )
 
 
 class MCPServerState(BaseModel):
@@ -197,28 +214,72 @@ class MCPRegistry:
             "last_error_type": state.last_error_type,
         }
 
-    def register_tool(self, server_name: str, tool_schema: dict[str, Any]) -> None:
-        """Register a tool from an MCP server."""
-        tool_name = tool_schema.get("name", "")
-        if not tool_name:
-            return
+    @staticmethod
+    def _qualified_tool_name(server_name: str, tool_name: str) -> str:
+        """Build a model-visible alias for a colliding tool.
+
+        The first server keeps the bare name so existing prompts and cached
+        tool calls stay valid; only later owners are qualified. The result must
+        stay inside the OpenAI function-name budget (64 chars) and use only
+        ``[A-Za-z0-9_-]``.
+        """
+
+        safe_server = re.sub(r"[^A-Za-z0-9_-]+", "_", server_name).strip("_") or "server"
+        safe_tool = re.sub(r"[^A-Za-z0-9_-]+", "_", tool_name).strip("_") or "tool"
+        base = f"{safe_server}__{safe_tool}"
+        if len(base) <= 64:
+            return base
+        digest = hashlib.sha1(f"{server_name}\0{tool_name}".encode("utf-8")).hexdigest()[:8]
+        return f"{base[:55]}_{digest}"
+
+    def register_tool(self, server_name: str, tool_schema: dict[str, Any]) -> str:
+        """Register a tool from an MCP server.
+
+        Returns the model-visible name. Normally this is the requested name;
+        when another server already owns it, the new tool is registered under a
+        ``server__tool`` alias so neither tool silently shadows the other.
+        The server's own name is preserved in ``runtime_name`` for dispatch.
+        """
+
+        runtime_name = str(tool_schema.get("name", "") or "")
+        if not runtime_name:
+            return ""
+
+        visible_name = runtime_name
+        existing = self._tools.get(visible_name)
+        if existing is not None and existing.server_name != server_name:
+            visible_name = self._qualified_tool_name(server_name, runtime_name)
+            # An adversarial/odd server name could still collide; make the
+            # alias unique rather than overwrite an unrelated tool.
+            if visible_name in self._tools and self._tools[visible_name].server_name != server_name:
+                digest = hashlib.sha1(
+                    f"{server_name}\0{runtime_name}".encode("utf-8")
+                ).hexdigest()[:8]
+                visible_name = f"{visible_name[:55]}_{digest}"
 
         schema = MCPToolSchema(
-            name=tool_name,
+            name=visible_name,
+            runtime_name=runtime_name,
             description=tool_schema.get("description", ""),
             input_schema=tool_schema.get("inputSchema", {"type": "object", "properties": {}}),
             server_name=server_name,
+            read_only=bool(
+                tool_schema.get("readOnlyHint")
+                or tool_schema.get("read_only")
+                or False
+            ),
         )
 
-        self._tools[tool_name] = schema
+        self._tools[visible_name] = schema
         if server_name not in self._server_tools:
             self._server_tools[server_name] = []
-        if tool_name not in self._server_tools[server_name]:
-            self._server_tools[server_name].append(tool_name)
+        if visible_name not in self._server_tools[server_name]:
+            self._server_tools[server_name].append(visible_name)
 
         # Update server state
         if server_name in self._servers:
             self._servers[server_name].tools = self._server_tools[server_name]
+        return visible_name
 
     def unregister_server(self, name: str) -> None:
         """Remove a server and all its tools."""
@@ -259,6 +320,14 @@ class MCPRegistry:
         """Find which server owns a tool."""
         schema = self._tools.get(tool_name)
         return schema.server_name if schema else None
+
+    def get_runtime_tool_name(self, tool_name: str) -> str:
+        """Translate a model-visible tool name back to the server's own name."""
+
+        schema = self._tools.get(tool_name)
+        if schema is None or not schema.runtime_name:
+            return tool_name
+        return schema.runtime_name
 
     def get_server_tools(self, server_name: str) -> list[str]:
         """Get all tool names for a server."""

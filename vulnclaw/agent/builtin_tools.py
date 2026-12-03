@@ -1075,6 +1075,14 @@ async def execute_mcp_tool(agent: AgentContext, tool_name: str, args: dict[str, 
         if refusal is not None:
             return refusal
 
+    # A target-touching action that cites an expired observation must not run:
+    # the coordinates/snapshot it was based on are no longer trustworthy.
+    from vulnclaw.agent.tool_call_manager import stale_observation_refusal
+
+    stale_refusal = stale_observation_refusal(agent, tool_name, args)
+    if stale_refusal:
+        return stale_refusal
+
     if tool_name in {"agent_run", "agent_job"}:
         from vulnclaw.agent.subagent.integration import (
             execute_agent_job,
@@ -1349,9 +1357,17 @@ async def execute_mcp_tool(agent: AgentContext, tool_name: str, args: dict[str, 
                 if content is not None:
                     summary_parts.append(str(content))
                 if isinstance(structured, dict) and structured:
-                    summary_parts.append(
-                        f"[structured] {json.dumps(structured, ensure_ascii=False)}"
-                    )
+                    # Media refs are for the evidence/UI layer, not the model:
+                    # the compact [media:...] marker already says bytes exist.
+                    visible_structured = {
+                        key: value
+                        for key, value in structured.items()
+                        if key != "_media"
+                    }
+                    if visible_structured:
+                        summary_parts.append(
+                            f"[structured] {json.dumps(visible_structured, ensure_ascii=False)}"
+                        )
                 if summary_parts:
                     return "\n".join(summary_parts)
                 # A held submission answers with queued/fire_at/message and no
@@ -1377,9 +1393,23 @@ async def execute_mcp_tool(agent: AgentContext, tool_name: str, args: dict[str, 
             message = str(result.get("message") or "")
             suggestion = str(result.get("suggestion") or "")
             error_type = str(result.get("error_type") or "error")
+            body = f"[{error_type}] {message}".strip()
             if suggestion:
-                return f"[{error_type}] {message}\n[suggestion] {suggestion}".strip()
-            return f"[{error_type}] {message}".strip()
+                body += f"\n[suggestion] {suggestion}"
+            # Outcome semantics are part of the result, not a replacement for
+            # the error text: the model needs to know whether retrying is safe
+            # even when the server's message is opaque.
+            body += (
+                f"\n[retryable] {str(bool(result.get('retryable', False))).lower()}"
+                f"\n[side_effect_possible] "
+                f"{str(bool(result.get('side_effect_possible', False))).lower()}"
+            )
+            if result.get("outcome_unknown"):
+                body += "\n[outcome_unknown] true"
+            next_step = str(result.get("next_step") or "").strip()
+            if next_step:
+                body += f"\n[next_step] {next_step}"
+            return body
 
         text = str(result)
         if text.strip() in ("undefined", "null", "None"):
@@ -2330,12 +2360,21 @@ def build_openai_tools(
         append_tool(tool)
 
     if mcp_manager:
+        # A server must not shadow a builtin tool in the model's schema: the
+        # dispatcher gives the builtin face precedence, so advertising both
+        # would make the model's call and the executed handler disagree.
+        builtin_names = {
+            str(item.get("function", {}).get("name") or "") for item in tools
+        }
         for schema in mcp_manager.get_tool_schemas():
+            name = str(schema.get("name", ""))
+            if name and name in builtin_names:
+                continue
             append_operator_tool(
                 {
                     "type": "function",
                     "function": {
-                        "name": schema.get("name", ""),
+                        "name": name,
                         "description": schema.get("description", ""),
                         "parameters": schema.get(
                             "inputSchema", {"type": "object", "properties": {}}

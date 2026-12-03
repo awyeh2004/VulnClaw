@@ -166,6 +166,16 @@ async def run_agent_task(
         run_id = str(run_context.manifest.get("run_id") or "")
         if session_state is not None and run_id and not getattr(session_state, "run_id", ""):
             session_state.run_id = run_id
+        # Bind the process-wide approval gate to this run: a durable audit
+        # trail, and a generation boundary so a pending approval from an older
+        # run is expired instead of applied to this one.
+        from vulnclaw.agent.exec_gate import get_execution_gate
+
+        gate = get_execution_gate(getattr(agent, "config", None))
+        gate.set_generation(run_id or str(run_context.run_dir))
+        gate.set_audit_sink(
+            lambda event: run_context.append_event("approval", event)
+        )
 
     checkpoint = (
         _install_checkpoint_hook(agent, command, run_context, targets)

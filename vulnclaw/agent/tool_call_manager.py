@@ -10,11 +10,16 @@ import re
 import time
 from typing import TYPE_CHECKING, Any
 
-from vulnclaw.agent.agent_state import parse_status_code
+from vulnclaw.agent.agent_state import is_observation_expired, parse_status_code
 from vulnclaw.agent.correction_layer import (
     after_tool_batch,
     after_tool_call,
     before_tool_call,
+)
+from vulnclaw.agent.operation_ledger import (
+    lookup_operation,
+    normalize_operation_id,
+    remember_operation,
 )
 from vulnclaw.agent.subagent.tooling import (
     partition_calls as _partition_subagent_calls,
@@ -28,6 +33,7 @@ from vulnclaw.agent.subagent.tooling import (
 from vulnclaw.agent.subagent.tooling import (
     reserve_tool_call as _reserve_subagent_tool_call,
 )
+from vulnclaw.agent.tool_effects import classify_failure
 from vulnclaw.agent.tool_result_overrides import pop_raw_tool_output_override
 from vulnclaw.i18n import _
 
@@ -565,6 +571,55 @@ async def _execute_single(agent: AgentContext, item: dict[str, Any]) -> dict[str
     # must not receive additional observations after its token is revoked.
     _raise_if_subagent_cancelled(agent)
 
+    # ── operation_id idempotency ──────────────────────────────────────────
+    # A retry after a timeout must not run the side effect twice. The ledger
+    # answers before the repeat guard: a cached hit is a query of an existing
+    # operation, not a repeated probe.
+    operation_id = normalize_operation_id(func_args.get("operation_id"))
+    if operation_id:
+        cached = lookup_operation(agent, func_name, operation_id, func_args)
+        if cached.status == "conflict":
+            content = (
+                f"[operation_id_conflict] operation_id {operation_id!r} was already "
+                f"used for {func_name} with different arguments. Reuse the original "
+                "arguments to query that result, or use a new operation_id for a new "
+                "attempt."
+            )
+            _record_tool_call_without_new_evidence(
+                agent,
+                func_name,
+                func_args,
+                content,
+                ok=False,
+                error_type="operation_id_conflict",
+            )
+            return {
+                "tool_call": tool_call,
+                "tool_call_id": tool_call.id,
+                "content": f"[tool:{func_name}] {content}",
+                "structured_content": None,
+                "duration_ms": 0,
+                "correction": "[operation_id_conflict] use the original arguments or a new id",
+                "correction_signal": None,
+            }
+        if cached.status == "hit":
+            content = (
+                f"{cached.content}\n[deduplicated] true — this operation_id already "
+                "returned the result above; it was not executed again."
+            )
+            _record_tool_call_without_new_evidence(
+                agent, func_name, func_args, content, ok=True
+            )
+            return {
+                "tool_call": tool_call,
+                "tool_call_id": tool_call.id,
+                "content": f"[tool:{func_name}] {content}",
+                "structured_content": None,
+                "duration_ms": 0,
+                "correction": "[deduplicated] operation_id already executed",
+                "correction_signal": None,
+            }
+
     guard_violation = _repeat_guard_violation(agent, func_name, func_args)
     if guard_violation:
         duration_ms = 0
@@ -647,6 +702,10 @@ async def _execute_single(agent: AgentContext, item: dict[str, Any]) -> dict[str
             evidence=record,
         )
         content = _append_correction_note(content, pre_hint, signal.model_hint())
+        if not signal.ok:
+            content = _append_outcome_note(content, func_name, raw)
+        if operation_id:
+            remember_operation(agent, func_name, operation_id, func_args, content)
         return {
             "tool_call": tool_call,
             "tool_call_id": tool_call.id,
@@ -675,6 +734,9 @@ async def _execute_single(agent: AgentContext, item: dict[str, Any]) -> dict[str
             error=exc,
         )
         content = _append_correction_note(content, pre_hint, signal.model_hint())
+        content = _append_outcome_note(content, func_name, raw, exc)
+        if operation_id:
+            remember_operation(agent, func_name, operation_id, func_args, content)
         return {
             "tool_call": tool_call,
             "tool_call_id": tool_call.id,
@@ -700,6 +762,9 @@ async def _execute_single(agent: AgentContext, item: dict[str, Any]) -> dict[str
             error=exc,
         )
         content = _append_correction_note(content, pre_hint, signal.model_hint())
+        content = _append_outcome_note(content, func_name, raw, exc)
+        if operation_id:
+            remember_operation(agent, func_name, operation_id, func_args, content)
         return {
             "tool_call": tool_call,
             "tool_call_id": tool_call.id,
@@ -885,6 +950,41 @@ def _agent_state(agent: AgentContext) -> Any | None:
     return getattr(state, "agent_state", None)
 
 
+def stale_observation_refusal(
+    agent: AgentContext,
+    tool_name: str,
+    func_args: dict[str, Any],
+) -> str:
+    """Refuse a target-touching action that cites an expired observation.
+
+    Only tools that can change the target are gated; reading or normalizing an
+    expired observation stays allowed. Tools that do not accept an
+    evidence/observation reference are unaffected.
+    """
+
+    from vulnclaw.agent.tool_effects import effects_for
+
+    if not effects_for(tool_name).touches_target:
+        return ""
+    reference = str(
+        func_args.get("observation_id") or func_args.get("evidence_id") or ""
+    ).strip()
+    if not reference:
+        return ""
+    state = _agent_state(agent)
+    if state is None:
+        return ""
+    record = state.get_evidence(reference)
+    if record is None or not getattr(record, "expires_at", ""):
+        return ""
+    if not is_observation_expired(record):
+        return ""
+    return (
+        f"[stale_observation] {reference} expired at {record.expires_at}; capture a "
+        "fresh observation/screenshot before this action."
+    )
+
+
 def _redundant_evidence_view_reason(
     agent: AgentContext,
     func_name: str,
@@ -935,6 +1035,32 @@ def _append_correction_note(content: str, pre_hint: str, post_hint: str) -> str:
     if not notes:
         return content
     return f"{content}\n[diagnostic] {' '.join(notes)}"
+
+
+def _append_outcome_note(
+    content: str,
+    tool_name: str,
+    raw: object,
+    exc: BaseException | None = None,
+) -> str:
+    """Append retry/uncertainty guidance to a failed tool result.
+
+    The declared effect table says whether the *tool* can touch the target;
+    this note says whether *this invocation* was dispatched before it failed.
+    A timeout on ``shell_command`` or ``http_probe_batch`` therefore carries
+    ``side_effect_possible=true`` and a do-not-replay instruction, while the
+    same error on a read-only lookup only suggests a narrower retry.
+    """
+
+    if "[side_effect_possible]" in content:
+        return content
+    outcome = classify_failure(tool_name, raw, exc)
+    if outcome is None:
+        return content
+    note = outcome.model_note()
+    if not note or note in content:
+        return content
+    return f"{content}\n{note}"
 
 
 def safe_parse_tool_args(arguments: str | None) -> dict[str, Any]:

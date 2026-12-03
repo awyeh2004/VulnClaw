@@ -72,6 +72,10 @@ def tool_schemas() -> list[dict[str, Any]]:
                                 "verifier",
                                 "general",
                             ],
+                            "description": (
+                                "Role registry entry that bounds which tools the child may "
+                                "use."
+                            ),
                         },
                         "task_kind": {
                             "type": "string",
@@ -123,10 +127,27 @@ def tool_schemas() -> list[dict[str, Any]]:
                         "action": {
                             "type": "string",
                             "enum": ["list", "collect", "message", "cancel"],
+                            "description": (
+                                "list = enumerate jobs; collect = read a terminal "
+                                "result; message = send text to a running job; cancel "
+                                "= stop it."
+                            ),
                         },
-                        "job_id": {"type": "string"},
-                        "message": {"type": "string"},
-                        "reason": {"type": "string"},
+                        "job_id": {
+                            "type": "string",
+                            "description": "Target job id for collect/message/cancel.",
+                        },
+                        "message": {
+                            "type": "string",
+                            "description": "Text delivered by action=message.",
+                        },
+                        "reason": {
+                            "type": "string",
+                            "description": (
+                                "Optional cancellation reason recorded with "
+                                "action=cancel."
+                            ),
+                        },
                     },
                     "required": ["action"],
                 },

@@ -178,7 +178,8 @@ def platform_tool_schemas(config: Any = None) -> list[dict[str, Any]]:
                     "from the ref, so there is no way to submit to the wrong one. "
                     "Only call once the flag value is fully known; submission is "
                     "irreversible and off by default. Release the instance with "
-                    "platform_stop_env afterwards."
+                    "platform_stop_env afterwards. If the call times out, reuse the "
+                    "same operation_id to query the result instead of submitting again."
                 ),
                 "parameters": {
                     "type": "object",
@@ -187,6 +188,14 @@ def platform_tool_schemas(config: Any = None) -> list[dict[str, Any]]:
                         "flag": {
                             "type": "string",
                             "description": "The full flag value, e.g. flag{...}.",
+                        },
+                        "operation_id": {
+                            "type": "string",
+                            "description": (
+                                "Opaque id for this submission attempt. Reuse the SAME "
+                                "id when retrying after a timeout so the call is "
+                                "deduplicated; use a new id only for a new attempt."
+                            ),
                         },
                     },
                     "required": ["ref", "flag"],

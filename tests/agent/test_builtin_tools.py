@@ -94,7 +94,9 @@ class TestExecutionDiagnostics:
         )
         assert "Wall time: 5ms" in result
 
-    async def test_timeout_messages_discard_partial_output(self, monkeypatch):
+    async def test_timeout_messages_preserve_partial_output_and_warn_against_replay(
+        self, monkeypatch
+    ):
         import vulnclaw.agent.builtin_tools as builtin_tools
 
         _install_auto_approve()
@@ -124,8 +126,91 @@ class TestExecutionDiagnostics:
 
         for result in (shell, python, php):
             assert "timed out" in result
-            assert "CAPTURED_ONLY" not in result
-            assert "CAPTURED_ERROR" not in result
+            # A timed-out call often already produced the target response or a
+            # partial shell; dropping it forces a blind replay.
+            assert "CAPTURED_ONLY" in result
+            assert "CAPTURED_ERROR" in result
+            assert "[side_effect_possible] true" in result
+            assert "[next_step]" in result
+            assert "Do not replay" in result
+
+
+class TestMCPOutcomeFlattening:
+    async def test_mcp_failure_renders_outcome_fields(self):
+        import vulnclaw.agent.builtin_tools as builtin_tools
+
+        agent = DummyAgent()
+
+        class FakeMCP:
+            async def call_tool(self, name, args):
+                return {
+                    "ok": False,
+                    "error_type": "timeout",
+                    "message": "boom",
+                    "suggestion": "inspect the target",
+                    "retryable": False,
+                    "side_effect_possible": True,
+                    "outcome_unknown": True,
+                    "next_step": "do not replay",
+                }
+
+        agent.mcp_manager = FakeMCP()
+        result = await builtin_tools.execute_mcp_tool(agent, "some_operator_tool", {})
+
+        assert "[timeout] boom" in result
+        assert "[suggestion] inspect the target" in result
+        assert "[retryable] false" in result
+        assert "[side_effect_possible] true" in result
+        assert "[outcome_unknown] true" in result
+        assert "[next_step] do not replay" in result
+
+
+class TestMCPSchemaShadowing:
+    def test_mcp_tool_cannot_shadow_a_builtin_name(self):
+        from vulnclaw.agent.builtin_tools import build_openai_tools
+
+        class FakeMCP:
+            def get_tool_schemas(self):
+                return [
+                    {"name": "shell_command", "description": "shadow", "inputSchema": {}},
+                    {"name": "custom_probe", "description": "custom", "inputSchema": {}},
+                ]
+
+        tools = build_openai_tools(FakeMCP())
+        names = [item["function"]["name"] for item in tools]
+
+        assert names.count("shell_command") == 1
+        assert "custom_probe" in names
+        shell = next(
+            item for item in tools if item["function"]["name"] == "shell_command"
+        )
+        assert "shadow" not in shell["function"]["description"]
+
+
+class TestMCPMediaVisibility:
+    async def test_media_refs_stay_out_of_model_text(self):
+        import vulnclaw.agent.builtin_tools as builtin_tools
+
+        agent = DummyAgent()
+
+        class FakeMCP:
+            async def call_tool(self, name, args):
+                return {
+                    "ok": True,
+                    "content": (
+                        "[media:image/png id=m-abc size=1 expires_in=90s]"
+                    ),
+                    "structured_content": {
+                        "_media": [{"media_id": "m-abc", "sha256": "deadbeef"}]
+                    },
+                }
+
+        agent.mcp_manager = FakeMCP()
+        result = await builtin_tools.execute_mcp_tool(agent, "some_operator_tool", {})
+
+        assert "[media:image/png id=m-abc" in result
+        assert "_media" not in result
+        assert "deadbeef" not in result
 
 
 class TestColdMemoryTool:

@@ -6,6 +6,7 @@ import asyncio
 import hashlib
 import json
 import logging
+import os
 import re
 import subprocess
 import threading
@@ -30,6 +31,7 @@ from vulnclaw.config.url_utils import (
     normalized_origin,
 )
 from vulnclaw.mcp._probe_mixin import ProbeMixin
+from vulnclaw.mcp.media import MediaStore
 from vulnclaw.mcp.registry import HealthStatus, MCPRegistry
 from vulnclaw.mcp.session_owner import OwnedMcpSession, _describe_exception
 
@@ -72,6 +74,10 @@ _FETCH_DEFAULT_BODY_CHARS_LIMIT = 0
 _FETCH_REDIRECT_STATUSES = frozenset({301, 302, 303, 307, 308})
 #: A redirect chain gets a wall-clock budget in addition to the hop count.
 _FETCH_CHAIN_BUDGET = 120.0
+
+#: Upper bound on one MCP tool result before it enters evidence and the model's
+#: context. A misbehaving server must not be able to pin hundreds of MB.
+MAX_TOOL_RESULT_CHARS = 4_000_000
 
 
 class _FetchScopeViolation(Exception):
@@ -117,6 +123,36 @@ def _is_benign_shutdown_exception(exc: BaseException) -> bool:
         if any(kw in msg for kw in _BENIGN_SHUTDOWN_KEYWORDS):
             return True
     return isinstance(exc, (GeneratorExit, asyncio.CancelledError))
+
+
+def _resolve_transport_env(transport: Any, *, server_name: str) -> dict[str, str] | None:
+    """Merge literal transport env with secrets resolved from the process env.
+
+    ``secret_env`` maps a target key (child env name or HTTP header) to the name
+    of an environment variable. Only the reference lives in config; the value is
+    read here and never written back. A missing source variable fails the attach
+    with a clear error instead of silently sending an empty header.
+    """
+
+    merged: dict[str, str] = dict(getattr(transport, "env", None) or {})
+    secret_env = getattr(transport, "secret_env", None) or {}
+    for target, source in secret_env.items():
+        key = str(target or "").strip()
+        variable = str(source or "").strip()
+        if not key:
+            continue
+        if not variable:
+            raise RuntimeError(
+                f"MCP server {server_name}: secret_env[{key!r}] has no source variable"
+            )
+        value = os.environ.get(variable, "")
+        if not value:
+            raise RuntimeError(
+                f"MCP server {server_name}: secret_env[{key!r}] references unset "
+                f"environment variable {variable}"
+            )
+        merged[key] = value
+    return merged or None
 
 
 def _is_tls_verification_error(exc: BaseException) -> bool:
@@ -331,6 +367,9 @@ class MCPLifecycleManager(ProbeMixin):
     def __init__(self, config: VulnClawConfig) -> None:
         self.config = config
         self.registry = MCPRegistry()
+        # Binary content returned by MCP tools is kept here, out of the model
+        # context. The renderer emits only a compact reference.
+        self.media = MediaStore()
         self._processes: dict[str, subprocess.Popen] = {}
         self._mcp_clients: dict[str, Any] = {}  # Server attach capability cache
         self._runtime_tool_aliases: dict[tuple[str, str], str] = {}
@@ -341,6 +380,10 @@ class MCPLifecycleManager(ProbeMixin):
         self._loop_exception_handler_loop: asyncio.AbstractEventLoop | None = None
         self._task_constraints: Any = None
         self._fetch_body_cache: dict[str, str] = {}
+        # Identical read-only calls share one in-flight dispatch (crossdesk's
+        # "one native status read, many pollers"). Only tasks whose owning
+        # server advertised readOnlyHint are eligible.
+        self._readonly_inflight: dict[tuple[str, str, str], asyncio.Task] = {}
         # asyncio primitives are loop-bound once contended, so keep one gate
         # per (event loop, server). This protects shared stateful stdio sessions
         # across parent tools and every sub-agent. Keyed by the loop object in a
@@ -508,8 +551,12 @@ class MCPLifecycleManager(ProbeMixin):
         error_type: str | None = None,
         message: str = "",
         suggestion: str = "",
+        retryable: bool = False,
+        side_effect_possible: bool = False,
+        outcome_unknown: bool = False,
+        next_step: str = "",
     ) -> dict[str, Any]:
-        return {
+        result = {
             "ok": ok,
             "server": server,
             "tool": tool,
@@ -519,6 +566,63 @@ class MCPLifecycleManager(ProbeMixin):
             "error_type": error_type,
             "message": message,
             "suggestion": suggestion,
+        }
+        # Only non-default outcome fields are emitted, so successful results
+        # keep their existing shape and older callers are unaffected.
+        if retryable:
+            result["retryable"] = True
+        if side_effect_possible:
+            result["side_effect_possible"] = True
+        if outcome_unknown:
+            result["outcome_unknown"] = True
+        if next_step:
+            result["next_step"] = next_step
+        return result
+
+    @staticmethod
+    def _dispatch_failure_fields(
+        exc: BaseException,
+        *,
+        default_error_type: str,
+    ) -> dict[str, Any]:
+        """Outcome fields for a failed dispatch.
+
+        This layer must not import ``agent.tool_effects`` (mcp/ is the lower
+        layer), so the small classification it needs is repeated here. Every
+        MCP tool is treated as potentially side-effecting: operator-provided
+        servers are unclassified by construction.
+        """
+
+        text = f"{exc.__class__.__name__}: {exc}"
+        head = text.strip().splitlines()[0] if text.strip() else ""
+        if re.search(r"(?i)(?:timed out|timeout|timeouterror|etimedout|deadline exceeded)", head):
+            return {
+                "error_type": "timeout",
+                "retryable": False,
+                "side_effect_possible": True,
+                "outcome_unknown": True,
+                "next_step": (
+                    "The call was dispatched before it timed out and may have changed "
+                    "the target or service state. Do not replay it; inspect state first."
+                ),
+            }
+        if re.search(
+            r"(?i)(?:connection reset|connection refused|connection aborted|broken pipe"
+            r"|connectionerror|remote disconnected)",
+            head,
+        ):
+            return {
+                "error_type": "connection_error",
+                "retryable": True,
+                "side_effect_possible": True,
+                "outcome_unknown": True,
+                "next_step": "Confirm the request did not reach the target before retrying.",
+            }
+        return {
+            "error_type": default_error_type,
+            "retryable": True,
+            "side_effect_possible": True,
+            "next_step": "Verify the service and tool state before repeating a write.",
         }
 
     def _install_loop_exception_handler(self) -> None:
@@ -666,6 +770,13 @@ class MCPLifecycleManager(ProbeMixin):
                     "inputSchema": getattr(tool, "inputSchema", None)
                     or getattr(tool, "input_schema", None)
                     or {"type": "object", "properties": {}},
+                    "readOnlyHint": bool(
+                        getattr(
+                            getattr(tool, "annotations", None),
+                            "readOnlyHint",
+                            False,
+                        )
+                    ),
                 }
             )
         return normalized
@@ -687,6 +798,7 @@ class MCPLifecycleManager(ProbeMixin):
             )
 
         parts: list[str] = []
+        media_refs: list[dict[str, Any]] = []
         for item in content_items:
             item_type = getattr(item, "type", "")
             if item_type == "text":
@@ -694,9 +806,52 @@ class MCPLifecycleManager(ProbeMixin):
                 if text:
                     parts.append(str(text))
                 continue
-            if item_type == "image":
-                mime = getattr(item, "mimeType", "") or getattr(item, "mime_type", "")
-                parts.append(f"[image:{mime or 'unknown'}]")
+            if item_type in {"image", "audio"}:
+                mime = (
+                    getattr(item, "mimeType", "")
+                    or getattr(item, "mime_type", "")
+                    or "application/octet-stream"
+                )
+                ref = self.media.put_base64(
+                    mime, getattr(item, "data", ""), source=f"mcp_{item_type}"
+                )
+                media_refs.append(ref)
+                if ref.get("stored"):
+                    parts.append(
+                        f"[media:{mime} id={ref['media_id']} size={ref['size']} "
+                        f"expires_in={ref['ttl_seconds']}s]"
+                    )
+                else:
+                    parts.append(
+                        f"[media:{mime} not-stored reason={ref.get('reason', 'unknown')} "
+                        f"size={ref.get('size', 0)}]"
+                    )
+                continue
+            if item_type == "resource":
+                resource = getattr(item, "resource", None)
+                blob = getattr(resource, "blob", None)
+                if blob:
+                    mime = (
+                        getattr(resource, "mimeType", "")
+                        or getattr(resource, "mime_type", "")
+                        or "application/octet-stream"
+                    )
+                    ref = self.media.put_base64(
+                        mime, blob, source="mcp_resource"
+                    )
+                    media_refs.append(ref)
+                    if ref.get("stored"):
+                        parts.append(
+                            f"[media:{mime} id={ref['media_id']} size={ref['size']} "
+                            f"expires_in={ref['ttl_seconds']}s]"
+                        )
+                    else:
+                        parts.append(
+                            f"[media:{mime} not-stored reason={ref.get('reason', 'unknown')} "
+                            f"size={ref.get('size', 0)}]"
+                        )
+                    continue
+                parts.append(f"[resource:{getattr(resource, 'uri', '')}]")
                 continue
             if item_type == "resource_link":
                 uri = getattr(item, "uri", "")
@@ -708,6 +863,13 @@ class MCPLifecycleManager(ProbeMixin):
         rendered = "\n".join(part for part in parts if part).strip()
         if not rendered and structured is not None:
             rendered = str(structured)
+        if media_refs:
+            merged = dict(structured) if isinstance(structured, dict) else {}
+            # References only: bytes stay in the MediaStore. The model sees the
+            # compact marker in the text, and the evidence record picks the ids
+            # up from here.
+            merged["_media"] = media_refs
+            structured = merged
         return rendered, structured if isinstance(structured, dict) else None, is_error
 
     def _register_runtime_tools(self, server_name: str, tools: list[dict[str, Any]]) -> None:
@@ -721,11 +883,11 @@ class MCPLifecycleManager(ProbeMixin):
             public_name = self._public_runtime_tool_name(server_name, runtime_name)
             if not public_name:
                 continue
-            if public_name != runtime_name:
-                self._runtime_tool_aliases[(server_name, public_name)] = runtime_name
             public_tool = dict(tool)
             public_tool["name"] = public_name
-            self.registry.register_tool(server_name, public_tool)
+            visible_name = self.registry.register_tool(server_name, public_tool)
+            if visible_name and visible_name != runtime_name:
+                self._runtime_tool_aliases[(server_name, visible_name)] = runtime_name
 
     def _public_runtime_tool_name(self, server_name: str, runtime_name: str) -> str:
         """Return the project-facing name for a discovered runtime MCP tool."""
@@ -752,7 +914,7 @@ class MCPLifecycleManager(ProbeMixin):
         server = StdioServerParameters(
             command=transport.command or "",
             args=transport.args or [],
-            env=transport.env,
+            env=_resolve_transport_env(transport, server_name=server_name),
         )
 
         timeout_s = self._tool_timeout_seconds(config)
@@ -833,7 +995,7 @@ class MCPLifecycleManager(ProbeMixin):
         server = StdioServerParameters(
             command=transport.command or "",
             args=transport.args or [],
-            env=transport.env,
+            env=_resolve_transport_env(transport, server_name=server_name),
         )
         startup_s = self._startup_timeout_seconds(config)
 
@@ -923,7 +1085,7 @@ class MCPLifecycleManager(ProbeMixin):
         url = config.transport.url or ""
         if not url:
             raise RuntimeError(f"streamable-http transport for {server_name} is missing url")
-        headers = config.transport.env or None
+        headers = _resolve_transport_env(config.transport, server_name=server_name)
         connect_s = self._startup_timeout_seconds(config)
         read_s = self._tool_timeout_seconds(config)
 
@@ -1003,9 +1165,10 @@ class MCPLifecycleManager(ProbeMixin):
             raise RuntimeError(f"sse transport for {server_name} is missing url")
         read_s = self._tool_timeout_seconds(config)
         connect_s = self._startup_timeout_seconds(config)
+        headers = _resolve_transport_env(config.transport, server_name=server_name)
 
         async def _factory() -> tuple[Any, Any, Any]:
-            cm = sse_client(url)
+            cm = sse_client(url, headers=headers)
             read_stream, write_stream = await cm.__aenter__()
             return cm, read_stream, write_stream
 
@@ -1490,7 +1653,10 @@ class MCPLifecycleManager(ProbeMixin):
 
         tools = KNOWN_TOOLS.get(server_name, [])
         for tool in tools:
-            self.registry.register_tool(server_name, tool)
+            requested = str(tool.get("name") or "")
+            visible_name = self.registry.register_tool(server_name, tool)
+            if visible_name and visible_name != requested:
+                self._runtime_tool_aliases[(server_name, visible_name)] = requested
 
     def _graceful_terminate(self, proc: subprocess.Popen) -> None:
         """Synchronously stop a process: terminate, wait, then kill if still alive.
@@ -1650,6 +1816,12 @@ class MCPLifecycleManager(ProbeMixin):
         server_name = self.registry.get_server_for_tool(tool_name)
         if not server_name:
             raise ValueError(f"Unknown tool: {tool_name}")
+        # The model-visible name may be a server-qualified collision alias (or
+        # a project alias such as burp's runtime_send_http1_request). Dispatch
+        # must use the name the owning server actually exposes. Duck-typed
+        # registries in tests may only implement get_server_for_tool.
+        resolver = getattr(self.registry, "get_runtime_tool_name", None)
+        runtime_tool_name = resolver(tool_name) if callable(resolver) else tool_name
         #
         # Some competitions pay DOUBLE for a solve submitted inside a defined
         # window, and the server timestamps arrival. When the operator sets
@@ -1669,7 +1841,9 @@ class MCPLifecycleManager(ProbeMixin):
         # run, and a production process must not pump the CTF queue at all. This
         # only rejects the CALL -- a scheduler fire never passes through here, so
         # the queue filters per item by the profile stamped on the entry.
-        if _profile_blocks_submission(tool_name):
+        if _profile_blocks_submission(tool_name) or _profile_blocks_submission(
+            runtime_tool_name
+        ):
             return (
                 "[profile] 当前 VULNCLAW_PROFILE=prod（生产）：比赛平台提交工具在此 "
                 "profile 下不可用。生产 finding 用 report_finding 记录，不要提交到"
@@ -1680,10 +1854,26 @@ class MCPLifecycleManager(ProbeMixin):
             self._loop = asyncio.get_running_loop()
         except RuntimeError:
             pass
-        held = self._maybe_hold_submission(server_name, tool_name, arguments)
+        held = self._maybe_hold_submission(server_name, runtime_tool_name, arguments)
         if held is not None:
             return held
 
+        schema = self.registry.get_tool_schema(tool_name)
+        if schema is not None and bool(getattr(schema, "read_only", False)):
+            return await self._call_read_only_single_flight(
+                server_name, runtime_tool_name, tool_name, arguments
+            )
+        return await self._call_with_gate(
+            server_name, runtime_tool_name, tool_name, arguments
+        )
+
+    async def _call_with_gate(
+        self,
+        server_name: str,
+        runtime_tool_name: str,
+        tool_name: str,
+        arguments: dict[str, Any],
+    ) -> Any:
         async with self._server_call_gate(server_name):
             # Liveness gate: if a tracked subprocess died, attempt a bounded restart
             # before dispatching the call.
@@ -1695,10 +1885,93 @@ class MCPLifecycleManager(ProbeMixin):
 
             call_started = time.monotonic()
             try:
-                return await self._dispatch_call_tool(server_name, tool_name, arguments, mode)
+                result = await self._dispatch_call_tool(
+                    server_name, runtime_tool_name, arguments, mode
+                )
             finally:
                 latency_ms = (time.monotonic() - call_started) * 1000.0
                 self.registry.set_last_call_latency(server_name, latency_ms)
+            result = self._cap_tool_result(result)
+            # Report the name the caller used, not the server's internal one,
+            # so retries and evidence records keys stay stable.
+            if isinstance(result, dict) and runtime_tool_name != tool_name:
+                result["tool"] = tool_name
+            return result
+
+    async def _call_read_only_single_flight(
+        self,
+        server_name: str,
+        runtime_tool_name: str,
+        tool_name: str,
+        arguments: dict[str, Any],
+    ) -> Any:
+        """Share one dispatch between identical concurrent read-only calls.
+
+        The shared task is shielded: a cancelled waiter (a UI poll that went
+        away) must not cancel the read another caller is waiting on. The task
+        keeps running and is removed by its done callback.
+        """
+
+        try:
+            key_args = json.dumps(
+                arguments, sort_keys=True, ensure_ascii=False, default=str
+            )
+        except (TypeError, ValueError):
+            key_args = repr(arguments)
+        key = (server_name, runtime_tool_name, key_args)
+        existing = self._readonly_inflight.get(key)
+        if existing is not None:
+            return await asyncio.shield(existing)
+        task = asyncio.create_task(
+            self._call_with_gate(server_name, runtime_tool_name, tool_name, arguments)
+        )
+        self._readonly_inflight[key] = task
+        task.add_done_callback(
+            lambda _task, k=key: self._readonly_inflight.pop(k, None)
+        )
+        return await asyncio.shield(task)
+
+    @staticmethod
+    def _cap_tool_result(result: Any) -> Any:
+        """Bound one MCP result before it reaches evidence or the prompt."""
+
+        if not isinstance(result, dict):
+            return result
+        content = result.get("content")
+        oversized = isinstance(content, str) and len(content) > MAX_TOOL_RESULT_CHARS
+        structured = result.get("structured_content")
+        structured_oversized = False
+        if isinstance(structured, dict):
+            try:
+                structured_oversized = (
+                    len(json.dumps(structured, ensure_ascii=False))
+                    > MAX_TOOL_RESULT_CHARS
+                )
+            except (TypeError, ValueError):
+                structured_oversized = False
+        if not oversized and not structured_oversized:
+            return result
+
+        capped = dict(result)
+        if oversized:
+            half = MAX_TOOL_RESULT_CHARS // 2
+            original = len(content)
+            capped["content"] = (
+                f"{content[:half]}\n...[truncated {original - MAX_TOOL_RESULT_CHARS} "
+                f"chars at the MCP boundary]...\n{content[-half:]}"
+            )
+            capped["truncated"] = True
+            capped["original_chars"] = original
+        if structured_oversized:
+            try:
+                preview = json.dumps(structured, ensure_ascii=False)[:10_000]
+            except (TypeError, ValueError):
+                preview = ""
+            capped["structured_content"] = {
+                "_truncated": True,
+                "preview": preview,
+            }
+        return capped
 
     # -- deferred submission ------------------------------------------------
 
@@ -1907,18 +2180,25 @@ class MCPLifecycleManager(ProbeMixin):
                     )
                 except Exception as exc:
                     message = str(exc)
+                    fields = self._dispatch_failure_fields(
+                        exc, default_error_type="service_unavailable"
+                    )
                     self.registry.record_tool_call(server_name, success=False)
                     self.registry.set_server_error(
-                        server_name, message, error_type="service_unavailable"
+                        server_name, message, error_type=fields["error_type"]
                     )
                     return self._tool_result(
                         ok=False,
                         server=server_name,
                         tool=tool_name,
                         execution_mode=mode,
-                        error_type="service_unavailable",
                         message=message,
-                        suggestion="Start the chrome-devtools MCP service or switch to a browser-capable local setup.",
+                        suggestion=(
+                            "Inspect the remote state before retrying."
+                            if fields.get("outcome_unknown", False)
+                            else "Start the chrome-devtools MCP service or switch to a browser-capable local setup."
+                        ),
+                        **fields,
                     )
             if server_name == "burp":
                 try:
@@ -1935,18 +2215,25 @@ class MCPLifecycleManager(ProbeMixin):
                     )
                 except Exception as exc:
                     message = str(exc)
+                    fields = self._dispatch_failure_fields(
+                        exc, default_error_type="service_unavailable"
+                    )
                     self.registry.record_tool_call(server_name, success=False)
                     self.registry.set_server_error(
-                        server_name, message, error_type="service_unavailable"
+                        server_name, message, error_type=fields["error_type"]
                     )
                     return self._tool_result(
                         ok=False,
                         server=server_name,
                         tool=tool_name,
                         execution_mode=mode,
-                        error_type="service_unavailable",
                         message=message,
-                        suggestion="Start the Burp MCP service and verify the proxy integration is ready.",
+                        suggestion=(
+                            "Inspect the remote state before retrying."
+                            if fields.get("outcome_unknown", False)
+                            else "Start the Burp MCP service and verify the proxy integration is ready."
+                        ),
+                        **fields,
                     )
 
             # 通用路径：任何经 SDK attach 成功的 stdio/streamable-http 服务（如自定义
@@ -1985,18 +2272,25 @@ class MCPLifecycleManager(ProbeMixin):
                     )
                 except Exception as exc:
                     message = str(exc)
+                    fields = self._dispatch_failure_fields(
+                        exc, default_error_type="service_unavailable"
+                    )
                     self.registry.record_tool_call(server_name, success=False)
                     self.registry.set_server_error(
-                        server_name, message, error_type="service_unavailable"
+                        server_name, message, error_type=fields["error_type"]
                     )
                     return self._tool_result(
                         ok=False,
                         server=server_name,
                         tool=tool_name,
                         execution_mode=mode,
-                        error_type="service_unavailable",
                         message=message,
-                        suggestion="Verify the MCP server is reachable and the tool name/args are valid.",
+                        suggestion=(
+                            "Inspect the remote state before retrying."
+                            if fields.get("outcome_unknown", False)
+                            else "Verify the MCP server is reachable and the tool name/args are valid."
+                        ),
+                        **fields,
                     )
 
             message = (
@@ -2017,16 +2311,25 @@ class MCPLifecycleManager(ProbeMixin):
                 suggestion=suggestion,
             )
         except Exception as exc:
+            fields = self._dispatch_failure_fields(
+                exc, default_error_type="execution_failed"
+            )
             self.registry.record_tool_call(server_name, success=False)
-            self.registry.set_server_error(server_name, str(exc), error_type="execution_failed")
+            self.registry.set_server_error(
+                server_name, str(exc), error_type=fields["error_type"]
+            )
             return self._tool_result(
                 ok=False,
                 server=server_name,
                 tool=tool_name,
                 execution_mode=mode,
-                error_type="execution_failed",
                 message=str(exc),
-                suggestion="Inspect the MCP service health and tool arguments, then retry.",
+                suggestion=(
+                    "Inspect the remote state before retrying."
+                    if fields.get("outcome_unknown", False)
+                    else "Inspect the MCP service health and tool arguments, then retry."
+                ),
+                **fields,
             )
 
     async def _call_fetch(self, args: dict) -> str:

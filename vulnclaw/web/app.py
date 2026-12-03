@@ -180,6 +180,20 @@ def create_app():
             raise HTTPException(status_code=404, detail="Task not running")
         return {"status": "stopped", "task_id": task_id}
 
+    @app.post("/api/tasks/{task_id}/approvals/{request_hash}")
+    async def resolve_task_approval(task_id: str, request_hash: str, payload: dict):
+        if not task_manager.get_task(task_id):
+            raise HTTPException(status_code=404, detail="Task not found")
+        decision = str(payload.get("decision", "")).strip().lower()
+        if decision not in {"approve", "deny"}:
+            raise HTTPException(status_code=400, detail="decision must be approve or deny")
+        from vulnclaw.web.approvals import resolve_web_approval
+
+        result = await resolve_web_approval(task_id, request_hash, decision)
+        if result.get("status") == "unknown_request":
+            raise HTTPException(status_code=404, detail="Approval not found for this task")
+        return result
+
     @app.get("/api/tasks/{task_id}/stream")
     async def stream_task(task_id: str):
         if not task_manager.get_task(task_id):

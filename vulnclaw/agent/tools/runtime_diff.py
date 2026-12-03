@@ -288,9 +288,19 @@ async def _execute_php_serialize_diff_probe(
             pass
 
     if proc_timed_out:
+        partial = ""
+        if proc_stdout:
+            partial += proc_stdout
+        if proc_stderr:
+            partial += ("\n" if partial else "") + "[stderr]\n" + proc_stderr
+        partial = partial.strip()
+        output_block = _bt.clip_text(partial, 4000) if partial else "(no output captured)"
         return (
             f"[!] runtime_diff_probe timed out after {timeout_ms}ms\n"
-            "Output:\n(process tree terminated)"
+            f"Output (partial, process tree terminated):\n{output_block}\n"
+            "[side_effect_possible] true\n"
+            "[next_step] The local probe may have partially run. Do not replay it; "
+            "inspect the target or local state first."
         )
 
     elapsed_ms = int((time.perf_counter() - started) * 1000)

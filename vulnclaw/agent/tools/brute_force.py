@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import os
+import re
 from typing import TYPE_CHECKING, Any
 
 from vulnclaw.agent.tools._shared import _runtime_config
@@ -42,14 +44,39 @@ def _sync_cookies_to_shared_jar(
         pass
 
 
+def resolve_password_inputs(args: dict[str, Any]) -> tuple[Any, str, str]:
+    """Resolve the password list, preferring environment references.
+
+    Returns ``(passwords, secret_source, error)``. ``secret_source`` is the
+    environment variable name when the values came from one; the caller uses it
+    to avoid echoing the values and to state where they came from.
+    """
+
+    passwords = args.get("passwords", [])
+    passwords_env = str(args.get("passwords_env") or "").strip()
+    password_env = str(args.get("password_env") or "").strip()
+    if password_env:
+        secret = os.environ.get(password_env, "")
+        if not secret:
+            return [], password_env, f"[!] 环境变量 {password_env} 未设置或为空"
+        return [secret], password_env, ""
+    if passwords_env:
+        raw = os.environ.get(passwords_env, "")
+        if not raw.strip():
+            return [], passwords_env, f"[!] 环境变量 {passwords_env} 未设置或为空"
+        return [item for item in re.split(r"[\r\n,]+", raw) if item], passwords_env, ""
+    return passwords, "", ""
+
+
 async def execute_brute_force(agent: AgentContext, args: dict[str, Any]) -> str:
     """Execute a login brute-force with automatic CSRF/session management.
 
-    Handles the full flow in one call:
-    GET login page → extract CSRF + session → POST passwords → detect result
+    Handles the full flow in one call: GET login page → extract CSRF + session
+    → POST passwords → detect result. Passwords may be literal (``passwords``)
+    or referenced through ``passwords_env``/``password_env``; env-sourced
+    values are never echoed in the result.
     """
     import asyncio
-    import re
     import time
 
     url = str(args.get("url", "") or "").strip()
@@ -57,7 +84,9 @@ async def execute_brute_force(agent: AgentContext, args: dict[str, Any]) -> str:
     csrf_field = str(args.get("csrf_field", "") or "").strip()
     username_field = str(args.get("username_field", "") or "").strip()
     username = str(args.get("username", "") or "").strip()
-    passwords = args.get("passwords", [])
+    passwords, secret_source, input_error = resolve_password_inputs(args)
+    if input_error:
+        return input_error
     success_keyword = str(args.get("success_keyword", "") or "").strip()
     failure_keyword = str(args.get("failure_keyword", "") or "").strip()
     submit_action = str(args.get("submit_action", "") or "").strip()
@@ -65,13 +94,20 @@ async def execute_brute_force(agent: AgentContext, args: dict[str, Any]) -> str:
     submit_url = submit_action or url
 
     if not url or not password_field or not passwords:
-        return "[!] 缺少必需参数: url, password_field, passwords"
+        return "[!] 缺少必需参数: url, password_field, passwords/passwords_env/password_env"
 
     if not isinstance(passwords, list) or not passwords:
         return "[!] passwords 必须是非空列表"
 
     passwords = passwords[:20]
     total = len(passwords)
+
+    def preview_password(password: str, limit: int = 40) -> str:
+        """Never echo a value that came from an environment reference."""
+
+        if secret_source:
+            return f"<secret:{secret_source}>"
+        return password[:limit].replace("\n", "\\n")
 
     try:
         import httpx
@@ -194,7 +230,7 @@ async def execute_brute_force(agent: AgentContext, args: dict[str, Any]) -> str:
                     reason = snippet
 
                 prefix = "[✓]" if is_success else "[✗]"
-                pw_preview = password[:40].replace("\n", "\\n")
+                pw_preview = preview_password(password)
                 results.append(f"{prefix} {pw_preview} → {'成功' if is_success else '失败'} ({reason})")
 
                 # Extract new CSRF from response for next attempt
@@ -208,7 +244,7 @@ async def execute_brute_force(agent: AgentContext, args: dict[str, Any]) -> str:
                     break
 
             except Exception as e:
-                pw_preview = password[:30].replace("\n", "\\n")
+                pw_preview = preview_password(password, 30)
                 results.append(f"[!] {pw_preview} → 请求失败: {e}")
                 continue
 
@@ -240,5 +276,9 @@ async def execute_brute_force(agent: AgentContext, args: dict[str, Any]) -> str:
     summary.append("")
     summary.append(f"    耗时: {elapsed:.1f}s")
     summary.append(f"    尝试: {attempts}/{total}")
+    if secret_source:
+        # A successful login already synced cookies into the shared jar, so the
+        # agent can continue authenticated without ever seeing the value.
+        summary.append(f"    凭据来源: 环境变量 {secret_source}（值未记录）")
 
     return "\n".join(summary)

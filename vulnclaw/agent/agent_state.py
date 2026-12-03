@@ -11,12 +11,13 @@ from __future__ import annotations
 import hashlib
 import json
 import re
-from datetime import datetime
+from datetime import datetime, timedelta, timezone
 from typing import Any
 
 from pydantic import AliasChoices, BaseModel, ConfigDict, Field, model_validator
 
 from vulnclaw.utils.redaction import redact_credentials
+from vulnclaw.utils.sanitize_display import mask_display_secrets
 
 DEFAULT_EVIDENCE_PREVIEW_CHARS = 3500
 #: Share of the head/tail preview budget given to the head when a tool call
@@ -406,11 +407,76 @@ class EvidenceRecord(BaseModel):
     fingerprint: str = ""
     content_hash: str = ""
     duplicate_of: str = ""
+    #: Monotonic state generation this observation belongs to (0 = unknown).
+    #: Actions that consume a screenshot/OCR snapshot should reject an
+    #: observation whose generation no longer matches the live target.
+    generation: int = 0
+    #: ISO timestamp after which this observation is too old to drive input.
+    #: Raw evidence is still readable; only actions should refuse it.
+    expires_at: str = ""
+    #: Media ids stored in the MCP media store (images/audio), never bytes.
+    media_ids: list[str] = Field(default_factory=list)
     created_at: str = Field(default_factory=lambda: datetime.now().isoformat())
 
     @property
     def size(self) -> int:
         return len(self.content or "")
+
+
+_MEDIA_MARKER_RE = re.compile(
+    r"\[media:(?P<mime>[^\s\]]+)\s+id=(?P<id>[A-Za-z0-9_-]+)(?P<rest>[^\]]*)\]"
+)
+_MEDIA_TTL_RE = re.compile(r"expires_in=(\d+)s")
+
+
+def parse_media_markers(
+    text: str, *, now: datetime | None = None
+) -> tuple[list[str], str]:
+    """Extract media ids and the earliest observation expiry from tool output.
+
+    The MCP renderer emits ``[media:<mime> id=<id> size=<n> expires_in=<s>s]``
+    instead of base64. This keeps the ids attached to the evidence record
+    without a second side channel.
+    """
+
+    ids: list[str] = []
+    ttls: list[int] = []
+    for match in _MEDIA_MARKER_RE.finditer(str(text or "")):
+        media_id = match.group("id")
+        if media_id and media_id not in ids:
+            ids.append(media_id)
+        ttl = _MEDIA_TTL_RE.search(match.group("rest") or "")
+        if ttl:
+            ttls.append(int(ttl.group(1)))
+    if not ttls:
+        return ids, ""
+    base = now or datetime.now(timezone.utc)
+    if base.tzinfo is None:
+        base = base.replace(tzinfo=timezone.utc)
+    return ids, (base + timedelta(seconds=min(ttls))).isoformat()
+
+
+def is_observation_expired(record: Any, *, now: datetime | None = None) -> bool:
+    """Whether an evidence record's observation window has closed.
+
+    Raw evidence stays readable forever; this only says whether the snapshot is
+    still safe to drive input against.
+    """
+
+    raw = str(getattr(record, "expires_at", "") or "").strip()
+    if not raw:
+        return False
+    try:
+        expiry = datetime.fromisoformat(raw)
+    except ValueError:
+        return False
+    if now is not None:
+        current = now
+    elif expiry.tzinfo is not None:
+        current = datetime.now(expiry.tzinfo)
+    else:
+        current = datetime.now()
+    return current >= expiry
 
 
 class ToolCallRecord(BaseModel):
@@ -732,9 +798,20 @@ class AgentState(BaseModel):
         status: int = 0,
         preview_chars: int = DEFAULT_EVIDENCE_PREVIEW_CHARS,
         ok: bool = True,
+        generation: int = 0,
+        expires_at: str = "",
+        media_ids: list[str] | None = None,
     ) -> EvidenceRecord:
         raw = redact_credentials(str(output or ""))
         args = dict(arguments or {})
+        media_ids = list(media_ids or [])
+        expires_at = str(expires_at or "")
+        if not media_ids or not expires_at:
+            parsed_ids, parsed_expiry = parse_media_markers(raw)
+            if not media_ids:
+                media_ids = parsed_ids
+            if not expires_at:
+                expires_at = parsed_expiry
         key_args = json.dumps(args, ensure_ascii=False, sort_keys=True)[:500]
         content_hash = hashlib.sha256(raw.encode("utf-8", errors="replace")).hexdigest()[:24]
         duplicate_of = ""
@@ -768,6 +845,9 @@ class AgentState(BaseModel):
             fingerprint=digest,
             content_hash=content_hash,
             duplicate_of=duplicate_of,
+            generation=max(0, int(generation or 0)),
+            expires_at=expires_at,
+            media_ids=media_ids,
         )
         self.evidence.append(record)
         if len(self.evidence) > MAX_STORED_EVIDENCE:
@@ -1042,7 +1122,8 @@ class AgentState(BaseModel):
 
     def tool_call_summary(self, max_lines: int = 18) -> str:
         lines = [
-            f"- {item.tool}({item.key_args}) -> {item.evidence_id or 'no-evidence'}"
+            f"- {item.tool}({mask_display_secrets(item.key_args)}) -> "
+            f"{item.evidence_id or 'no-evidence'}"
             + (f" {item.duration_ms}ms" if item.duration_ms else "")
             + ("" if item.ok else f" failed:{item.error_type or item.status}")
             + (f": {item.summary}" if item.summary else "")
@@ -1065,7 +1146,7 @@ class AgentState(BaseModel):
             return ""
         tool, key_args = repeated[-1]
         return (
-            f"Loop hint: the recent action {tool}({key_args}) has repeated. "
+            f"Loop hint: the recent action {tool}({mask_display_secrets(key_args)}) has repeated. "
             "Use a different argument, inspect saved evidence, or explain why repetition is necessary."
         )
 
@@ -1077,11 +1158,21 @@ class AgentState(BaseModel):
         for item in items:
             size = f"{item.size} chars"
             truncated = ", preview truncated" if item.truncated else ""
+            observation = ""
+            if item.expires_at:
+                observation = (
+                    ", OBSERVATION EXPIRED"
+                    if is_observation_expired(item)
+                    else f", observation_expires_at={item.expires_at}"
+                )
+            if item.media_ids:
+                observation += f", media={','.join(item.media_ids)}"
             lines.append(
                 f"{item.id}: tool={item.tool} status={item.status} size={size}{truncated}"
                 + (f", same_as={item.duplicate_of}" if item.duplicate_of else "")
+                + observation
                 + f" hash={item.content_hash or item.fingerprint}\n"
-                f"  args={one_line(item.key_args, 180)}\n"
+                f"  args={one_line(mask_display_secrets(item.key_args), 180)}\n"
                 f"  summary={item.summary}"
             )
         return "\n".join(lines)
@@ -1191,6 +1282,14 @@ class AgentState(BaseModel):
             f"bytes={len(raw)} range={start}:{start + max_chars} "
             f"budget_left={remaining - max_chars}"
         )
+        if item.expires_at:
+            header += (
+                f" observation=EXPIRED({item.expires_at})"
+                if is_observation_expired(item)
+                else f" observation_expires_at={item.expires_at}"
+            )
+        if item.media_ids:
+            header += f" media={','.join(item.media_ids)}"
         if len(raw) > EVIDENCE_RAW_LARGE_CHARS and start == 0 and spent == 0:
             # First window into a very large body: the redirect notice rides
             # along WITH the (bounded) window rather than replacing it -- a

@@ -438,6 +438,7 @@ def _parse_mcp_server(name: str, raw: dict[str, Any]) -> MCPServerConfig:
             args=transport_raw.get("args"),
             url=transport_raw.get("url"),
             env=transport_raw.get("env"),
+            secret_env=transport_raw.get("secret_env"),
             startup_timeout=transport_raw.get("startup_timeout", 30000),
             tool_timeout=transport_raw.get("tool_timeout", 300000),
         ),

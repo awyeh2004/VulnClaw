@@ -270,6 +270,14 @@ class MCPTransportConfig(BaseModel):
     env: dict[str, str] | None = Field(
         default=None, description="Environment variables (stdio) / HTTP headers (streamable-http)"
     )
+    secret_env: dict[str, str] | None = Field(
+        default=None,
+        description=(
+            "Target key -> source environment variable name. Resolved at attach "
+            "time; the config stores only the reference, never the value. "
+            "Works for stdio env and HTTP/SSE headers."
+        ),
+    )
     startup_timeout: int = Field(default=30000, description="Startup timeout in ms")
     tool_timeout: int = Field(default=300000, description="Tool call timeout in ms")
 

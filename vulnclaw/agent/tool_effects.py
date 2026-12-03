@@ -25,6 +25,7 @@ Design notes
 
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass
 
 #: Effect classes. Ordered from inert to hardest to undo.
@@ -188,3 +189,114 @@ def effects_for(tool_name: str) -> ToolEffect:
     if tool_name.startswith(("ctf2_", "gcs_", "platform_")):
         return _e(PLATFORM_SUBMIT, touches=True, note="平台工具（未逐项声明）")
     return _e(UNCLASSIFIED, touches=True, note="未声明副作用，按有影响对待")
+
+
+# ── Outcome semantics for calls that already failed ────────────────────────
+#
+# The table above answers "what *can* this tool change". This section answers a
+# different question: "this call has failed -- was it dispatched, and might it
+# have changed something before failing?" The distinction matters: a read-only
+# lookup can be retried freely, while a probe against the target must not be
+# replayed until the target state is inspected.
+#
+# Mirrors crossdesk's ``Failure(code, sideEffect, retryable)`` contract: the
+# two axes are orthogonal, so a timeout is not automatically "retry".
+
+# Only the first line is matched. Tool output that merely *contains* a timeout
+# in a response body (a log viewer, a page dump) must not be classified as a
+# timeout of the tool itself.
+_TIMEOUT_RE = re.compile(
+    r"(?i)(?:timed out|timeout|timeouterror|etimedout|deadline exceeded)"
+)
+_CANCEL_RE = re.compile(
+    r"(?i)(?:cancelled|canceled|cancel scope|cancellederror)"
+)
+_CONNECTION_RE = re.compile(
+    r"(?i)(?:connection reset|connection refused|connection aborted|broken pipe"
+    r"|connectionerror|remote disconnected)"
+)
+
+
+@dataclass(frozen=True)
+class ToolOutcome:
+    """What a failed call may have done, and how the caller should react."""
+
+    error_type: str = ""
+    retryable: bool = False
+    side_effect_possible: bool = False
+    outcome_unknown: bool = False
+    next_step: str = ""
+
+    def model_note(self) -> str:
+        """Model-facing suffix; kept in one place so runs render identically."""
+
+        lines = [
+            f"[outcome] {self.error_type}",
+            f"[retryable] {str(self.retryable).lower()}",
+            f"[side_effect_possible] {str(self.side_effect_possible).lower()}",
+        ]
+        if self.outcome_unknown:
+            lines.append("[outcome_unknown] true")
+        if self.next_step:
+            lines.append(f"[next_step] {self.next_step}")
+        return "\n".join(lines)
+
+
+def classify_failure(
+    tool_name: str,
+    raw: object = "",
+    exc: BaseException | None = None,
+) -> ToolOutcome | None:
+    """Classify a call that already failed.
+
+    Returns ``None`` for ordinary failures where no side effect is possible
+    (bad arguments, missing dependency), so callers do not add noise. Timeouts
+    and transport failures keep the declared ``touches_target`` flag: a
+    read-only lookup can be retried, a probe against the target cannot be
+    replayed without checking what it changed.
+    """
+
+    text = str(raw or "")
+    if exc is not None:
+        text = f"{text}\n{exc.__class__.__name__}: {exc}"
+    head = text.strip().splitlines()[0] if text.strip() else ""
+    touches = effects_for(tool_name).touches_target
+
+    if _TIMEOUT_RE.search(head):
+        return ToolOutcome(
+            error_type="timeout",
+            retryable=False,
+            side_effect_possible=touches,
+            outcome_unknown=touches,
+            next_step=(
+                "The call was dispatched before it timed out and may have changed the "
+                "target. Do not replay it; inspect the target state first."
+                if touches
+                else "The read timed out; retry with a smaller scope or a longer timeout."
+            ),
+        )
+    if _CANCEL_RE.search(head):
+        return ToolOutcome(
+            error_type="cancelled",
+            retryable=False,
+            side_effect_possible=touches,
+            outcome_unknown=touches,
+            next_step=(
+                "The call was cancelled after dispatch; verify the target state before retrying."
+                if touches
+                else "The read was cancelled; retry when needed."
+            ),
+        )
+    if _CONNECTION_RE.search(head):
+        return ToolOutcome(
+            error_type="connection_error",
+            retryable=True,
+            side_effect_possible=touches,
+            outcome_unknown=touches,
+            next_step=(
+                "Confirm the request did not reach the target before retrying."
+                if touches
+                else "Retry the read; the endpoint was unreachable."
+            ),
+        )
+    return None

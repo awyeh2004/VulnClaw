@@ -760,11 +760,24 @@ async def execute_shell_command(agent: AgentContext, args: dict[str, Any]) -> st
         return f"[!] shell_command failed: {exc.__class__.__name__}: {exc}"
 
     if timed_out:
+        # Preserve whatever the process wrote before the tree was killed: a
+        # timed-out exploit often leaves the target's response or a partial
+        # shell in stdout, and discarding it forces a blind replay.
+        partial = ""
+        if stdout:
+            partial += stdout
+        if stderr:
+            partial += ("\n" if partial else "") + "[stderr]\n" + stderr
+        partial = partial.strip()
+        output_block = _bt.clip_text(partial, 4000) if partial else "(no output captured)"
         return (
             f"[!] shell_command timed out after {timeout_ms}ms\n"
             f"Command: {command}\n"
             f"Workdir: {workdir}\n"
-            "Output:\n(process tree terminated)"
+            f"Output (partial, process tree terminated):\n{output_block}\n"
+            "[side_effect_possible] true\n"
+            "[next_step] The command may have partially executed. Do not replay it; "
+            "inspect the target or local state first."
         )
 
     result_returncode = returncode

@@ -272,7 +272,9 @@ def append_builtin_tool_schemas(
                     "tools may choke on it (python `json.load` fails with 'Unexpected UTF-8 BOM'); "
                     "write structured files with `python_execute` instead, or BOM-less with "
                     "`[IO.File]::WriteAllText($p,$s,[Text.UTF8Encoding]::new($false))`. Reading a "
-                    "legacy GBK/ANSI file needs `-Encoding Default`, since UTF-8 is now the default."
+                    "legacy GBK/ANSI file needs `-Encoding Default`, since UTF-8 is now the default. "
+                    "If the command times out, reuse the same operation_id to query the result "
+                    "instead of running it again."
                 ),
                 "parameters": {
                     "type": "object",
@@ -314,6 +316,14 @@ def append_builtin_tool_schemas(
                             "type": "string",
                             "maxLength": 300,
                             "description": "Shown to the approver alongside the command.",
+                        },
+                        "operation_id": {
+                            "type": "string",
+                            "description": (
+                                "Opaque id for this command attempt. If the call times out and you "
+                                "need to query the result, reuse the SAME id so it is not run "
+                                "again; use a new id only for a genuinely new command."
+                            ),
                         },
                     },
                     "required": ["command"],
@@ -426,6 +436,7 @@ def append_builtin_tool_schemas(
                     "(from concurrent.futures import ThreadPoolExecutor; "
                     "ex.map(lambda p: s.get(url, params={'q':p}, timeout=10), payloads)),"
                     "禁止串行 for 循环逐个请求 — 20 个串行请求约 30s(整批超时), 并发仅 3s。"
+                    "超时后复用同一个 operation_id 查询结果，不要重跑同一段代码。"
                 ),
                 "parameters": {
                     "type": "object",
@@ -464,6 +475,13 @@ def append_builtin_tool_schemas(
                             "type": "string",
                             "maxLength": 300,
                             "description": "展示给审批者的自评理由。",
+                        },
+                        "operation_id": {
+                            "type": "string",
+                            "description": (
+                                "本次执行的不透明 id。超时后查询结果时复用同一个 id，"
+                                "避免把同一段代码再跑一遍；真正的新一次执行才换新 id。"
+                            ),
                         },
                     },
                     "required": ["code"],
@@ -566,6 +584,8 @@ def append_builtin_tool_schemas(
                     "对登录表单进行密码爆破。自动管理 Session Cookie、"
                     "自动提取和更新 CSRF Token、判断登录成功/失败。"
                     "单次调用内完成所有密码尝试,返回每个密码的结果。"
+                    "密码优先通过 passwords_env/password_env 引用本机环境变量,"
+                    "避免把真实凭据写进对话；超时后复用同一个 operation_id 而不是重新爆破。"
                 ),
                 "parameters": {
                     "type": "object",
@@ -593,7 +613,21 @@ def append_builtin_tool_schemas(
                         "passwords": {
                             "type": "array",
                             "items": {"type": "string"},
-                            "description": "要尝试的密码列表(最多 20 个)",
+                            "description": "要尝试的密码列表(最多 20 个)。与 passwords_env/password_env 三选一。",
+                        },
+                        "passwords_env": {
+                            "type": "string",
+                            "description": (
+                                "本机环境变量名，其值是用换行或逗号分隔的密码列表。"
+                                "优先使用它而不是 passwords，密码值不会回显到结果。"
+                            ),
+                        },
+                        "password_env": {
+                            "type": "string",
+                            "description": (
+                                "本机环境变量名，其值是一个密码。适合已知密码的"
+                                "单次验证，避免把密码写进对话。"
+                            ),
                         },
                         "success_keyword": {
                             "type": "string",
@@ -611,8 +645,15 @@ def append_builtin_tool_schemas(
                             "type": "object",
                             "description": "额外表单字段,如 {\"Login\": \"Login\"}",
                         },
+                        "operation_id": {
+                            "type": "string",
+                            "description": (
+                                "本次爆破尝试的不透明 id。超时后重查结果时复用同一个"
+                                " id，避免重复发起认证尝试；真正的新一次尝试才换新 id。"
+                            ),
+                        },
                     },
-                    "required": ["url", "password_field", "passwords"],
+                    "required": ["url", "password_field"],
                 },
             },
         }

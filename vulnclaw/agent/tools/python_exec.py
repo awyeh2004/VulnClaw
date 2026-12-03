@@ -699,7 +699,18 @@ async def execute_python(agent: AgentContext, args: dict[str, Any]) -> str:
             _bt._write_python_audit(
                 agent, purpose=purpose, code=code, mode=mode, outcome="timeout"
             )
-            return f"[!] Python execution timed out after {timeout_seconds} seconds (process tree terminated)"
+            # Preserve partial stdout/stderr: the code may already have sent a
+            # request or written a shell, and discarding it invites a replay.
+            partial = "\n".join(output_parts).strip()
+            output_block = _bt.clip_text(partial, 4000) if partial else "(no output captured)"
+            return (
+                f"[!] Python execution timed out after {timeout_seconds} seconds "
+                f"(process tree terminated)\n"
+                f"Output (partial):\n{output_block}\n"
+                "[side_effect_possible] true\n"
+                "[next_step] The code may have partially executed. Do not replay it; "
+                "inspect the target or local state first."
+            )
 
         if not output_parts:
             _bt._write_python_audit(agent, purpose=purpose, code=code, mode=mode, outcome="success")

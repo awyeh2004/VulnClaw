@@ -431,7 +431,9 @@ class BackendSession:
                     "execution.approval.resolve requires "
                     "request_hash and decision=approve|deny"
                 )
-            result = await get_execution_gate().resolve(request_hash, decision)
+            result = await get_execution_gate().resolve(
+                request_hash, decision, source="tui"
+            )
             return result, None
 
         if operation == "session.scope.update":

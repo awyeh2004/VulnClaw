@@ -83,7 +83,8 @@ def traffic_tool_schemas() -> list[dict[str, Any]]:
                 "description": (
                     "重放一个已抓取的请求，可覆盖 method/url/headers/body，用于验证漏洞、"
                     "修改参数测试或对比响应差异。重放结果会以 source=manual-replay 记录到流量存储，"
-                    "并返回新的 request_id。"
+                    "并返回新的 request_id。若重放超时，复用同一个 operation_id 查询结果，"
+                    "不要直接再次发送。"
                 ),
                 "parameters": {
                     "type": "object",
@@ -96,6 +97,13 @@ def traffic_tool_schemas() -> list[dict[str, Any]]:
                             "description": "覆盖/新增请求头（值为 null 表示删除该头）",
                         },
                         "body": {"type": "string", "description": "覆盖请求体（可选）"},
+                        "operation_id": {
+                            "type": "string",
+                            "description": (
+                                "本次重放的不透明 id。超时后查询结果时复用同一个 id，"
+                                "避免把同一个请求再发一遍；新重放才换新 id。"
+                            ),
+                        },
                     },
                     "required": ["request_id"],
                 },

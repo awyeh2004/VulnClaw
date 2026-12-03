@@ -75,11 +75,13 @@ _DISPLAY_PATTERNS: tuple[tuple["re.Pattern[str]", Any], ...] = (
         re.compile(r"(?i)((?:-H|--header)\s+[\"']?(?:Cookie|Authorization|X-Api-Key)\s*:\s*)[^\"'\n]+"),
         lambda m: f"{m.group(1)}{MASK}",
     ),
-    # key=value / key: value assignments naming a credential.
+    # key=value / key: value assignments naming a credential. Optional quotes
+    # around the key cover JSON (`"password": "..."`) as well as shell/env
+    # forms; the value quotes, when present, are consumed with the value.
     (
         re.compile(
-            r"(?i)((?:password|passwd|pwd|secret|token|api[_-]?key|access[_-]?key"
-            r"|private[_-]?key|client[_-]?secret|session[_-]?id)\s*[:=]\s*)"
+            r"(?i)([\"']?(?:password|passwd|pwd|secret|token|api[_-]?key|access[_-]?key"
+            r"|private[_-]?key|client[_-]?secret|session[_-]?id)[\"']?\s*[:=]\s*)"
             r"(?:\"[^\"]*\"|'[^']*'|[^\s,;&|]+)"
         ),
         lambda m: f"{m.group(1)}{MASK}",

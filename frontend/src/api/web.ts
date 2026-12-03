@@ -203,6 +203,20 @@ export function stopTask(taskId: string): Promise<{ status: string; task_id: str
   });
 }
 
+export function resolveTaskApproval(
+  taskId: string,
+  requestHash: string,
+  decision: "approve" | "deny",
+): Promise<{ status: string }> {
+  return requestJson(
+    `/api/tasks/${encodeURIComponent(taskId)}/approvals/${encodeURIComponent(requestHash)}`,
+    {
+      method: "POST",
+      body: JSON.stringify({ decision }),
+    },
+  );
+}
+
 export function openTaskStream(taskId: string, onEvent: (event: TaskEvent) => void): EventSource {
   const source = new EventSource(`/api/tasks/${taskId}/stream`);
   const handler = (message: MessageEvent<string>) => {
@@ -222,6 +236,11 @@ export function openTaskStream(taskId: string, onEvent: (event: TaskEvent) => vo
   source.addEventListener("task_completed", handler as EventListener);
   source.addEventListener("task_failed", handler as EventListener);
   source.addEventListener("task_stopped", handler as EventListener);
+  source.addEventListener("status", handler as EventListener);
+  source.addEventListener("tool_call", handler as EventListener);
+  source.addEventListener("tool_result", handler as EventListener);
+  source.addEventListener("approval_required", handler as EventListener);
+  source.addEventListener("approval_closed", handler as EventListener);
   source.onmessage = handler;
   return source;
 }
