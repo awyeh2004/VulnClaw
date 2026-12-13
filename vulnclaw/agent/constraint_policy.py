@@ -110,7 +110,7 @@ def infer_tool_action(tool_name: str, args: dict[str, object]) -> str:
     if normalized_tool in READ_ONLY_INTEL_TOOLS or normalized_tool in RECON_INTEL_TOOLS:
         return "recon"
 
-    if normalized_tool == "nmap_scan":
+    if normalized_tool in ("nmap_scan", "tech_fingerprint"):
         return "recon"
 
     if normalized_tool == "fetch":

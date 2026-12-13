@@ -40,6 +40,12 @@ def test_ctf_profile_resolves_to_the_ctf_store(tmp_path):
     info = json.loads(proc.stdout)
     assert info["profile"] == "ctf"
     assert Path(info["playbook_dir"]).name == "playbooks"
+    assert Path(info["runs_root"]).name == "runs"
+    assert Path(info["sessions_dir"]).name == "sessions"
+    assert Path(info["targets_dir"]).name == "targets"
+    assert Path(info["kb_dir"]).name == "kb"
+    assert Path(info["evidence_dir"]).name == "evidence"
+    assert Path(info["web_tasks_file"]).name == "web_tasks.json"
     assert Path(info["attachment_dir"]) == tmp_path / "work" / "attachments"
     assert info["warnings"] == []
 
@@ -50,6 +56,12 @@ def test_prod_profile_keeps_its_own_attachment_and_playbook_store(tmp_path):
     info = json.loads(proc.stdout)
     assert info["profile"] == "prod"
     assert Path(info["playbook_dir"]).name == "playbooks-prod"
+    assert Path(info["runs_root"]).name == "runs-prod"
+    assert Path(info["sessions_dir"]).name == "sessions-prod"
+    assert Path(info["targets_dir"]).name == "targets-prod"
+    assert Path(info["kb_dir"]).name == "kb-prod"
+    assert Path(info["evidence_dir"]).name == "evidence-prod"
+    assert Path(info["web_tasks_file"]).name == "web_tasks-prod.json"
     assert Path(info["attachment_dir"]) == tmp_path / "work" / "prod" / "attachments"
     assert info["warnings"] == []
 

@@ -87,13 +87,31 @@ class TestTheRealAdapterIsReachedThroughTheRegistry:
         assert ("read_challenge", (fx.PRACTICE_ID, fx.CHALLENGE_ID)) in real_ctf2.client.calls
         assert captured_solve["target"] == PRACTICE_TOKEN
 
-    def test_a_stage_ref_addresses_the_stage_id_in_the_practice_slot(
+    def test_a_stage_ref_reads_via_list_stage_challenges_instead_of_practice_route(
         self, real_ctf2, captured_solve, captured_attachments
     ):
-        """`_pair`'s documented quirk: CTF2 stage routes take the stage id as the pid."""
+        """P2-2: stage refs resolve via `list_stage_challenges`, not `/practice/<stage_id>`."""
+        stage_item = {
+            **fx.CHALLENGE_DETAIL_PAYLOAD["data"],
+            "id": "challenge-999",
+        }
+        real_ctf2.client.payloads["list_stage_challenges"] = {
+            "data": {"items": [{"id": "challenge-999", "challenge": stage_item}]}
+        }
         main._competition_solve(_cfg(), STAGE_TOKEN)
 
-        assert ("read_challenge", ("stage-777", "challenge-999")) in real_ctf2.client.calls
+        assert ("list_stage_challenges", ("stage-777",)) in real_ctf2.client.calls
+        assert ("read_challenge", ("stage-777", "challenge-999")) not in real_ctf2.client.calls
+        assert captured_solve["target"] == STAGE_TOKEN
+
+    def test_a_missing_stage_ref_exits_before_agent_starts(
+        self, real_ctf2, captured_solve, captured_attachments
+    ):
+        with pytest.raises(typer.Exit) as excinfo:
+            main._competition_solve(_cfg(), STAGE_TOKEN)
+
+        assert excinfo.value.exit_code == 1
+        assert captured_solve == {}
 
     def test_the_goal_carries_the_recorded_challenge_metadata(
         self, real_ctf2, captured_solve, captured_attachments

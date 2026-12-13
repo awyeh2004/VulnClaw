@@ -78,6 +78,7 @@ _REPEAT_TOOL_LIMITS = {
     "space_search": 2,
     "subdomain_enum": 2,
     "js_recon": 2,
+    "tech_fingerprint": 2,
     # Generic observation/probe tools get larger budgets than the 2-call probes
     # above: stateful web challenges legitimately re-fetch the same endpoint to
     # observe changing state (e.g. bot-posted exfil results).

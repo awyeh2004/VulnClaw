@@ -138,6 +138,7 @@ class TestBuiltinToolSchemaSet:
         "brute_force_login",
         "unauth_test",
         "dir_enum",
+        "tech_fingerprint",
         "vault_archive",
         "vault_restore",
         "vault_search",

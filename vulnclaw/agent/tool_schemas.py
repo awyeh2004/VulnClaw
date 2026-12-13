@@ -965,3 +965,37 @@ def append_builtin_tool_schemas(
         }
     )
 
+    append_tool(
+        {
+            "type": "function",
+            "function": {
+                "name": "tech_fingerprint",
+                "description": (
+                    "组件与依赖精确版本指纹识别。分析 HTTP 响应头/Cookie/HTML/版本清单接口"
+                    "(/package.json, /composer.json, /actuator/info, /rest/settings 等)"
+                    "或本地代码/附件中的依赖清单与锁文件(package.json, package-lock.json, "
+                    "requirements.txt, composer.json/lock, go.mod, pom.xml, Cargo.lock, Dockerfile)，"
+                    "提取 (组件, 版本) 并联动 OSV/GHSA 漏洞情报、写入 recon_data 与 Blackboard。"
+                ),
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "url": {
+                            "type": "string",
+                            "description": "目标 HTTP/HTTPS URL（可选，不传则回退当前目标或配合 path 扫描本地目录）",
+                        },
+                        "path": {
+                            "type": "string",
+                            "description": "本地源码/解压附件目录或清单文件路径（可选）",
+                        },
+                        "check_intel": {
+                            "type": "boolean",
+                            "description": "是否联动 OSV/GHSA 查询匹配版本漏洞并写入攻击角度（默认 true）",
+                        },
+                    },
+                    "required": [],
+                },
+            },
+        }
+    )
+

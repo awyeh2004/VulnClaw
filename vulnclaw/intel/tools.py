@@ -35,8 +35,9 @@ def intel_tool_schemas() -> list[dict[str, Any]]:
             "function": {
                 "name": "cve_lookup",
                 "description": (
-                    "Look up CVEs by keyword or CVE-ID against NVD, with optional "
-                    "exploit-PoC discovery. Read-only; safe to call during recon."
+                    "Look up CVEs & security advisories by keyword, package+version, "
+                    "CVE-ID, or GHSA/OSV/PYSEC-ID across NVD, OSV, and GitHub Advisories, "
+                    "including fixed versions and patch URLs. Read-only; safe during recon."
                 ),
                 "parameters": {
                     "type": "object",
@@ -44,9 +45,21 @@ def intel_tool_schemas() -> list[dict[str, Any]]:
                         "query": {
                             "type": "string",
                             "description": (
-                                "Keyword (e.g. 'openssl 3.0') or a CVE-ID "
-                                "(e.g. CVE-2024-3094)."
+                                "Keyword, package+version (e.g. 'n8n 1.65.0'), CVE-ID "
+                                "(e.g. CVE-2024-3094), or GHSA-ID."
                             ),
+                        },
+                        "package": {
+                            "type": "string",
+                            "description": "Exact package name for OSV/GHSA lookup (optional).",
+                        },
+                        "version": {
+                            "type": "string",
+                            "description": "Installed package version to check affected ranges (optional).",
+                        },
+                        "ecosystem": {
+                            "type": "string",
+                            "description": "Package ecosystem (npm, PyPI, Go, Maven, Packagist, crates.io, RubyGems, NuGet).",
                         },
                         "limit": {
                             "type": "integer",
@@ -98,13 +111,11 @@ def intel_tool_schemas() -> list[dict[str, Any]]:
             "function": {
                 "name": "exploit_intel",
                 "description": (
-                    "Decide whether a CVE is actually exploitable, separating three "
-                    "signals cve_lookup does not: (1) CISA KEV membership — confirmed "
-                    "in-the-wild exploitation, with vendor/product and ransomware "
-                    "flags; (2) whether a runnable nuclei template exists (returns the "
-                    "exact command); (3) how to read the combination. Use after "
-                    "cve_lookup when the question is 'can I use this' rather than "
-                    "'what is it'. Read-only: queries CISA and GitHub, never the target."
+                    "Decide whether a CVE is actually exploitable and extract actionable "
+                    "details: (1) CISA KEV membership; (2) runnable nuclei template YAML "
+                    "summary (HTTP method/path/body/matchers, plus nuclei CLI command); "
+                    "(3) optional fix commit diff or GitHub PoC README excerpt from a "
+                    "research/patch URL. Read-only: never contacts the target."
                 ),
                 "parameters": {
                     "type": "object",
@@ -114,6 +125,13 @@ def intel_tool_schemas() -> list[dict[str, Any]]:
                             "description": (
                                 "One or more CVE ids, e.g. 'CVE-2021-44228' or "
                                 "'CVE-2021-44228, CVE-2023-4966'. Up to 5."
+                            ),
+                        },
+                        "reference_url": {
+                            "type": "string",
+                            "description": (
+                                "Optional GitHub commit/PR/PoC repo URL or research advisory "
+                                "URL to fetch and summarize diff/exploit details from."
                             ),
                         },
                     },

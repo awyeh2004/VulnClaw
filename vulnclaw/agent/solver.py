@@ -1003,6 +1003,46 @@ def _tool_card_enabled(agent: Any = None) -> bool:
         return True
 
 
+def _solver_experience_context(agent: Any, state: AgentState) -> str:
+    """Retrieve approved cross-session lessons matching live recon/target context."""
+    try:
+        from pathlib import Path
+        from types import SimpleNamespace
+
+        from vulnclaw.agent.experience_context import build_experience_context
+        from vulnclaw.config.settings import KB_DIR
+        from vulnclaw.kb.experience import ExperienceStore
+
+        store = getattr(agent, "_experience_store", None)
+        if store is None:
+            exp_dir = Path(KB_DIR) / "experience"
+            if not exp_dir.is_dir() or not any(exp_dir.glob("*.json")):
+                return ""
+            store = ExperienceStore()
+            try:
+                setattr(agent, "_experience_store", store)
+            except Exception:
+                pass
+
+        sess = getattr(agent, "session_state", None)
+        if sess is None:
+            view = SimpleNamespace(
+                target=str(getattr(state, "origin", "") or ""),
+                recon_data={},
+                findings=[],
+            )
+        else:
+            view = SimpleNamespace(
+                target=str(getattr(sess, "target", "") or getattr(state, "origin", "") or ""),
+                recon_data=getattr(sess, "recon_data", {}) or {},
+                findings=getattr(sess, "findings", []) or [],
+            )
+        rendered = build_experience_context(view, store)
+        return f"\n\n{rendered}" if rendered else ""
+    except Exception:
+        return ""
+
+
 def _system_prompt(agent: AgentContext, state: AgentState) -> str:
     constraints = ""
     task_constraints = getattr(getattr(agent, "session_state", None), "task_constraints", None)
@@ -1110,6 +1150,7 @@ def _system_prompt(agent: AgentContext, state: AgentState) -> str:
     competition_instruction = _competition_windows_instruction(agent)
     runtime = getattr(agent, "runtime", None)
     prior_playbook_brief = getattr(runtime, "prior_playbook_brief", "") or ""
+    experience_block = _solver_experience_context(agent, state)
     # Deterministic capability card: goal-relevant external tools this host has.
     #
     # Both values are assigned INSIDE the try and consumed after it. A raise part-way
@@ -1231,6 +1272,7 @@ def _system_prompt(agent: AgentContext, state: AgentState) -> str:
         f"{pwn_local_instruction}"
         f"{tool_card}"
         f"{mode_block}"
+        f"{experience_block}"
         # Deliberately last. Of everything assembled here this is the only block
         # that can change between rounds of one run (`save_playbook` refreshes
         # runtime.prior_playbook_brief on success), so keeping it at the tail is
@@ -2061,11 +2103,16 @@ async def _solve_impl(
         # so a replay can judge whether a printable-rate signal is real. No
         # stall guard reads it; keep it that way until such a replay exists.
         try:
+            pt = int(getattr(state, "llm_usage_prompt_tokens", 0) or 0)
+            ct = int(getattr(state, "llm_usage_completion_tokens", 0) or 0)
             emit("turn_metrics", {
                 "step": step,
                 **_turn_text_metrics(cleaned),
                 "tools_used": len(tools_used or []),
                 "new_evidence": new_evidence_count,
+                "prompt_tokens": pt,
+                "completion_tokens": ct,
+                "total_tokens": pt + ct,
             })
         except Exception:
             pass

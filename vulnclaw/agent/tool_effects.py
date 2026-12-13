@@ -120,6 +120,7 @@ EFFECTS: dict[str, ToolEffect] = {
     "dir_enum": _e(NETWORK_PROBE, touches=True),
     "subdomain_enum": _e(NETWORK_PROBE, touches=True),
     "js_recon": _e(NETWORK_PROBE, touches=True),
+    "tech_fingerprint": _e(NETWORK_PROBE, FILE_READ, touches=True),
     "unauth_test": _e(NETWORK_PROBE, touches=True),
     "space_search": _e(NETWORK_PROBE, touches=False,
                        note="查外部空间测绘，不打靶标"),

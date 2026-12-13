@@ -17,7 +17,14 @@ from typing import Any
 
 from pydantic import BaseModel, Field
 
-from vulnclaw.kb.experience import EvidenceRefs, ExperienceStore, Lesson, LessonTags
+from vulnclaw.kb.experience import (
+    EvidenceRefs,
+    ExperienceStore,
+    Lesson,
+    LessonSignal,
+    LessonStatus,
+    LessonTags,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -158,26 +165,81 @@ def distill_run(artifacts: RunArtifacts, llm: Any) -> list[Lesson]:
     return lessons
 
 
+def passes_auto_promotion_gate(lesson: Lesson) -> tuple[bool, str]:
+    """Tiered promotion gate for lessons from verified closed-loop runs.
+
+    Only high-confidence, evidence-backed, flag-redacted, secret-free lessons
+    with real signal tags auto-promote to ``approved``; lower-confidence or
+    ambiguous candidates remain ``pending`` for human review.
+    """
+    from vulnclaw.agent.playbook import _fingerprint_flags
+
+    if float(getattr(lesson, "confidence", 0.0) or 0.0) < 0.85:
+        return False, "confidence below auto-promote threshold (0.85)"
+    body = str(lesson.lesson or "").strip()
+    ctx = str(lesson.context or "").strip()
+    if len(body) < 40 or len(ctx) < 15:
+        return False, "lesson or context too short for auto-promotion"
+    if _fingerprint_flags(body) != body or _fingerprint_flags(ctx) != ctx:
+        return False, "unredacted flag value detected"
+    combined = f"{ctx}\n{body}"
+    secret_res = (
+        r"AKIA[0-9A-Z]{16}",
+        r"-----BEGIN (?:RSA|EC|DSA|OPENSSH|PRIVATE) ?(?:PRIVATE )?KEY-----",
+        r"eyJ[A-Za-z0-9_\-]{12,}\.[A-Za-z0-9_\-]{12,}\.[A-Za-z0-9_\-]{8,}",
+    )
+    import re as _re
+
+    if any(_re.search(pat, combined) for pat in secret_res):
+        return False, "credential-like token detected"
+
+    tags = lesson.tags
+    if not (tags.tech or tags.vuln_type or tags.service):
+        return False, "missing technical retrieval tags"
+    refs = lesson.evidence_refs
+    if lesson.signal == LessonSignal.SUCCESS and not refs.finding_id and not refs.path:
+        return False, "missing recorded evidence reference"
+    if lesson.signal == LessonSignal.DEADEND and not refs.path:
+        return False, "deadend missing recorded path reference"
+    return True, "ok"
+
+
 def persist_distilled_lessons(
     artifacts: RunArtifacts,
     llm: Any,
     store: ExperienceStore,
     *,
     merge_threshold: float | None = None,
+    auto_promote: bool = False,
 ) -> list[Lesson]:
-    """Write candidates as pending lessons, merging semantic near-duplicates."""
+    """Write candidates as pending lessons, merging semantic near-duplicates.
+
+    When ``auto_promote=True`` (intended only for verified closed-loop runs),
+    candidates that clear :func:`passes_auto_promotion_gate` are promoted from
+    ``pending`` to ``approved`` after persistence.
+    """
 
     if merge_threshold is None:
         merge_threshold = default_merge_threshold()
     written: list[Lesson] = []
     for lesson in distill_run(artifacts, llm):
-        existing = store.find_near_duplicate(lesson, threshold=merge_threshold)
+        existing = store.find_near_duplicate(lesson, threshold=merge_threshold) or store.get(
+            lesson.id
+        )
         if existing is not None:
             merged = store.merge(existing.id, lesson)
-            if merged is not None:
-                written.append(merged)
+            saved = merged
         else:
-            written.append(store.add(lesson))
+            saved = store.add(lesson)
+        if saved is None:
+            continue
+        if auto_promote:
+            ok, _reason = passes_auto_promotion_gate(saved)
+            if ok:
+                approved = store.approve(saved.id)
+                if approved is not None:
+                    saved = approved
+        written.append(saved)
     return written
 
 
@@ -261,15 +323,26 @@ def schedule_run_distillation(
     store: ExperienceStore,
     run_context: Any,
     merge_threshold: float | None = None,
+    auto_promote: bool = False,
 ) -> Thread:
     """Start best-effort background distillation without delaying run completion."""
 
     def _run() -> None:
         try:
             lessons = persist_distilled_lessons(
-                artifacts, llm, store, merge_threshold=merge_threshold
+                artifacts,
+                llm,
+                store,
+                merge_threshold=merge_threshold,
+                auto_promote=auto_promote,
             )
-            run_context.append_event("distillation_completed", {"lessons": len(lessons)})
+            promoted = sum(
+                1 for ls in lessons if getattr(ls, "status", None) == LessonStatus.APPROVED
+            )
+            run_context.append_event(
+                "distillation_completed",
+                {"lessons": len(lessons), "promoted": promoted},
+            )
         except Exception as exc:  # Best-effort work must not affect run status.
             logger.warning("run lesson distillation failed: %s", exc)
             try:

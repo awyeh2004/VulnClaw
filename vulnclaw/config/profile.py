@@ -21,6 +21,7 @@ loader.
 from __future__ import annotations
 
 import os
+from pathlib import Path
 
 CTF = "ctf"
 PROD = "prod"
@@ -37,4 +38,28 @@ def is_prod() -> bool:
     return current_profile() == PROD
 
 
-__all__ = ["CTF", "PROD", "VALID_PROFILES", "current_profile", "is_prod"]
+def profile_dir(base: Path, name: str) -> Path:
+    """Return a profile-isolated subdirectory (``<name>`` in ctf, ``<name>-prod`` in prod)."""
+    clean = str(name).strip("/\\")
+    if is_prod():
+        return Path(base) / f"{clean}-prod"
+    return Path(base) / clean
+
+
+def profile_file(base: Path, filename: str) -> Path:
+    """Return a profile-isolated file path (``stem-prod.ext`` in prod)."""
+    p = Path(filename)
+    if is_prod():
+        return Path(base) / f"{p.stem}-prod{p.suffix}"
+    return Path(base) / filename
+
+
+__all__ = [
+    "CTF",
+    "PROD",
+    "VALID_PROFILES",
+    "current_profile",
+    "is_prod",
+    "profile_dir",
+    "profile_file",
+]

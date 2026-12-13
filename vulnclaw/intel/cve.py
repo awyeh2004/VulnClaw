@@ -21,8 +21,57 @@ import httpx
 
 NVD_API_BASE = "https://services.nvd.nist.gov/rest/json/cves/2.0"
 GITHUB_EXPLOIT_SEARCH = "https://api.github.com/search/repositories"
+GITHUB_ADVISORIES_URL = "https://api.github.com/advisories"
+OSV_QUERY_URL = "https://api.osv.dev/v1/query"
+OSV_VULN_URL = "https://api.osv.dev/v1/vulns"
 
 _CVE_ID_RE = re.compile(r"^CVE-\d{4}-\d{4,}$", re.IGNORECASE)
+_GHSA_ID_RE = re.compile(r"^GHSA-[0-9a-z]{4}-[0-9a-z]{4}-[0-9a-z]{4}$", re.IGNORECASE)
+_ADVISORY_ID_RE = re.compile(
+    r"^(?:GHSA-[0-9a-z]{4}-[0-9a-z]{4}-[0-9a-z]{4}|(?:PYSEC|RUSTSEC|GO|OSV)-\d{4}-\d+)$",
+    re.IGNORECASE,
+)
+_SEMVER_QUERY_RE = re.compile(
+    r"^([a-zA-Z0-9._/@-]{2,80})\s+v?(\d+(?:\.\d+){1,3}(?:-[a-zA-Z0-9._-]+)?)$"
+)
+
+_ECOSYSTEM_TO_OSV: dict[str, str] = {
+    "pypi": "PyPI",
+    "python": "PyPI",
+    "pip": "PyPI",
+    "npm": "npm",
+    "node": "npm",
+    "nodejs": "npm",
+    "javascript": "npm",
+    "go": "Go",
+    "golang": "Go",
+    "maven": "Maven",
+    "java": "Maven",
+    "packagist": "Packagist",
+    "composer": "Packagist",
+    "php": "Packagist",
+    "crates.io": "crates.io",
+    "cargo": "crates.io",
+    "rust": "crates.io",
+    "rubygems": "RubyGems",
+    "gem": "RubyGems",
+    "ruby": "RubyGems",
+    "nuget": "NuGet",
+    "dotnet": "NuGet",
+    "debian": "Debian",
+    "alpine": "Alpine",
+}
+
+_OSV_TO_GHSA_ECOSYSTEM: dict[str, str] = {
+    "PyPI": "pip",
+    "npm": "npm",
+    "Go": "go",
+    "Maven": "maven",
+    "Packagist": "composer",
+    "crates.io": "rust",
+    "RubyGems": "rubygems",
+    "NuGet": "nuget",
+}
 
 # NVD allows ~5 req/30s without an API key, ~50 req/30s with one.
 _NVD_RATE_LIMIT_NO_KEY = 6.5
@@ -43,7 +92,7 @@ _ALIAS_DETAIL_LOOKUPS = 3
 
 @dataclass
 class CVEEntry:
-    """Single CVE record."""
+    """Single CVE / advisory record."""
 
     cve_id: str
     description: str
@@ -56,6 +105,11 @@ class CVEEntry:
     cpe_matches: list[str] = field(default_factory=list)
     weaknesses: list[str] = field(default_factory=list)
     exploits: list[dict[str, str]] = field(default_factory=list)
+    source: str = "NVD"
+    aliases: list[str] = field(default_factory=list)
+    affected_ranges: list[str] = field(default_factory=list)
+    fixed_versions: list[str] = field(default_factory=list)
+    patch_urls: list[str] = field(default_factory=list)
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -70,6 +124,11 @@ class CVEEntry:
             "cpe_matches": self.cpe_matches,
             "weaknesses": self.weaknesses,
             "exploits": list(self.exploits),
+            "source": self.source,
+            "aliases": list(self.aliases),
+            "affected_ranges": list(self.affected_ranges),
+            "fixed_versions": list(self.fixed_versions),
+            "patch_urls": list(self.patch_urls),
         }
 
     @property
@@ -82,6 +141,11 @@ class CVEEntry:
             return "Medium"
         if self.cvss_score > 0:
             return "Low"
+        sev = (self.severity or "").strip().lower()
+        if sev in ("critical", "high", "low"):
+            return sev.title()
+        if sev in ("moderate", "medium"):
+            return "Medium"
         return "Info"
 
 
@@ -148,6 +212,296 @@ def _parse_nvd_item(item: dict[str, Any]) -> CVEEntry:
         cpe_matches=cpe_matches[:20],
         weaknesses=weaknesses,
     )
+
+
+def _normalize_ecosystem(ecosystem: str) -> str:
+    cleaned = str(ecosystem or "").strip()
+    if not cleaned:
+        return ""
+    return _ECOSYSTEM_TO_OSV.get(cleaned.lower(), cleaned)
+
+
+def _is_patch_url(url: str, ref_type: str = "") -> bool:
+    if ref_type.upper() in ("FIX", "PATCH"):
+        return True
+    low = url.lower()
+    return "/commit/" in low or "/pull/" in low or "/security/advisories/" in low
+
+
+def _dedup_str_list(items: list[str], cap: int = 20) -> list[str]:
+    seen: set[str] = set()
+    out: list[str] = []
+    for raw in items:
+        s = str(raw or "").strip()
+        if s and s not in seen:
+            seen.add(s)
+            out.append(s)
+            if len(out) >= cap:
+                break
+    return out
+
+
+def _parse_osv_item(item: dict[str, Any]) -> CVEEntry:
+    """Parse an OSV API vulnerability JSON object into a CVEEntry."""
+    raw_id = str(item.get("id") or "").strip()
+    aliases = [str(a).strip() for a in (item.get("aliases") or []) if str(a).strip()]
+    cve_alias = next((a.upper() for a in aliases if _CVE_ID_RE.match(a)), "")
+    primary_id = raw_id.upper() if _CVE_ID_RE.match(raw_id) else (cve_alias or raw_id)
+    extra_aliases = _dedup_str_list(
+        [a for a in [raw_id, *aliases] if a and a.upper() != primary_id.upper()], cap=15
+    )
+
+    summary = str(item.get("summary") or "").strip()
+    details = str(item.get("details") or "").strip()
+    if summary and details and summary not in details:
+        desc = f"{summary}\n\n{details[:1200]}"
+    else:
+        desc = details[:1200] if details else summary
+
+    db_specific = item.get("database_specific")
+    db_specific = db_specific if isinstance(db_specific, dict) else {}
+    severity = str(db_specific.get("severity") or "Unknown")
+    cvss_score = 0.0
+    cvss_vector = ""
+    for sev_item in item.get("severity") or []:
+        if not isinstance(sev_item, dict):
+            continue
+        score_raw = str(sev_item.get("score") or "").strip()
+        if score_raw.startswith("CVSS:"):
+            cvss_vector = score_raw
+        else:
+            try:
+                cvss_score = float(score_raw)
+            except ValueError:
+                pass
+    if not cvss_score and isinstance(db_specific.get("cvss"), dict):
+        try:
+            cvss_score = float(db_specific["cvss"].get("score") or 0.0)
+        except (TypeError, ValueError):
+            pass
+
+    published = str(item.get("published") or "")[:10]
+    modified = str(item.get("modified") or "")[:10]
+
+    refs: list[str] = []
+    patches: list[str] = []
+    for ref in item.get("references") or []:
+        if not isinstance(ref, dict):
+            continue
+        url = str(ref.get("url") or "").strip()
+        if not url:
+            continue
+        refs.append(url)
+        if _is_patch_url(url, str(ref.get("type") or "")):
+            patches.append(url)
+
+    affected_ranges: list[str] = []
+    fixed_versions: list[str] = []
+    for aff in item.get("affected") or []:
+        if not isinstance(aff, dict):
+            continue
+        pkg = aff.get("package") or {}
+        eco = str(pkg.get("ecosystem") or "")
+        name = str(pkg.get("name") or "")
+        label = f"{eco}:{name}" if eco and name else (name or eco)
+        for rng in aff.get("ranges") or []:
+            if not isinstance(rng, dict):
+                continue
+            intro = ""
+            fixed = ""
+            last_aff = ""
+            for ev in rng.get("events") or []:
+                if not isinstance(ev, dict):
+                    continue
+                if "introduced" in ev:
+                    intro = str(ev["introduced"])
+                if "fixed" in ev:
+                    fixed = str(ev["fixed"])
+                    fixed_versions.append(fixed)
+                if "last_affected" in ev:
+                    last_aff = str(ev["last_affected"])
+            if label:
+                bounds = []
+                if intro and intro != "0":
+                    bounds.append(f">= {intro}")
+                if fixed:
+                    bounds.append(f"< {fixed}")
+                elif last_aff:
+                    bounds.append(f"<= {last_aff}")
+                affected_ranges.append(f"{label} ({', '.join(bounds) or 'all'})")
+
+    weaknesses = _dedup_str_list(
+        [str(c) for c in (db_specific.get("cwe_ids") or []) if c], cap=10
+    )
+
+    return CVEEntry(
+        cve_id=primary_id,
+        description=desc,
+        severity=severity,
+        cvss_score=cvss_score,
+        cvss_vector=cvss_vector,
+        published=published,
+        modified=modified,
+        references=_dedup_str_list(refs, cap=12),
+        weaknesses=weaknesses,
+        source="OSV",
+        aliases=extra_aliases,
+        affected_ranges=_dedup_str_list(affected_ranges, cap=15),
+        fixed_versions=_dedup_str_list(fixed_versions, cap=15),
+        patch_urls=_dedup_str_list(patches, cap=10),
+    )
+
+
+def _parse_ghsa_item(item: dict[str, Any]) -> CVEEntry:
+    """Parse a GitHub Security Advisory JSON object into a CVEEntry."""
+    cve_id = str(item.get("cve_id") or "").strip().upper()
+    ghsa_id = str(item.get("ghsa_id") or "").strip()
+    primary_id = cve_id or ghsa_id
+    aliases = [ghsa_id] if (cve_id and ghsa_id and ghsa_id.upper() != cve_id) else []
+
+    summary = str(item.get("summary") or "").strip()
+    body = str(item.get("description") or "").strip()
+    if summary and body and summary not in body:
+        desc = f"{summary}\n\n{body[:1200]}"
+    else:
+        desc = body[:1200] if body else summary
+
+    severity = str(item.get("severity") or "Unknown")
+    cvss_obj = item.get("cvss")
+    cvss_obj = cvss_obj if isinstance(cvss_obj, dict) else {}
+    try:
+        cvss_score = float(cvss_obj.get("score") or 0.0)
+    except (TypeError, ValueError):
+        cvss_score = 0.0
+    cvss_vector = str(cvss_obj.get("vector_string") or "")
+
+    published = str(item.get("published_at") or "")[:10]
+    modified = str(item.get("updated_at") or "")[:10]
+
+    refs: list[str] = []
+    patches: list[str] = []
+    html_url = str(item.get("html_url") or "").strip()
+    if html_url:
+        refs.append(html_url)
+    for ref in item.get("references") or []:
+        url = str(ref.get("url") if isinstance(ref, dict) else ref or "").strip()
+        if not url:
+            continue
+        refs.append(url)
+        if _is_patch_url(url):
+            patches.append(url)
+
+    affected_ranges: list[str] = []
+    fixed_versions: list[str] = []
+    for vuln in item.get("vulnerabilities") or []:
+        if not isinstance(vuln, dict):
+            continue
+        pkg = vuln.get("package") or {}
+        eco = str(pkg.get("ecosystem") or "")
+        name = str(pkg.get("name") or "")
+        vr = str(vuln.get("vulnerable_version_range") or "").strip()
+        patched = str(vuln.get("first_patched_version") or "").strip()
+        label = f"{eco}:{name}" if eco and name else (name or eco)
+        if label:
+            affected_ranges.append(f"{label} ({vr or 'see advisory'})")
+        if patched:
+            fixed_versions.append(patched)
+
+    weaknesses: list[str] = []
+    for cwe in item.get("cwes") or []:
+        if isinstance(cwe, dict) and cwe.get("cwe_id"):
+            weaknesses.append(str(cwe["cwe_id"]))
+
+    return CVEEntry(
+        cve_id=primary_id,
+        description=desc,
+        severity=severity,
+        cvss_score=cvss_score,
+        cvss_vector=cvss_vector,
+        published=published,
+        modified=modified,
+        references=_dedup_str_list(refs, cap=12),
+        weaknesses=_dedup_str_list(weaknesses, cap=10),
+        source="GHSA",
+        aliases=aliases,
+        affected_ranges=_dedup_str_list(affected_ranges, cap=15),
+        fixed_versions=_dedup_str_list(fixed_versions, cap=15),
+        patch_urls=_dedup_str_list(patches, cap=10),
+    )
+
+
+def _merge_entries(entries: list[CVEEntry]) -> CVEEntry:
+    """Merge multiple records representing the same vulnerability."""
+    primary = next((e for e in entries if _CVE_ID_RE.match(e.cve_id)), entries[0])
+    sources = _dedup_str_list([e.source for e in entries if e.source], cap=10)
+    desc = max((e.description for e in entries if e.description), key=len, default=primary.description)
+    cvss_score = max((e.cvss_score for e in entries), default=0.0)
+    cvss_vector = next((e.cvss_vector for e in entries if e.cvss_vector), "")
+    severity = next(
+        (e.severity for e in entries if e.severity and e.severity.lower() != "unknown"),
+        primary.severity,
+    )
+    published = min((e.published for e in entries if e.published), default="")
+    modified = max((e.modified for e in entries if e.modified), default="")
+
+    aliases = _dedup_str_list(
+        [a for e in entries for a in ([e.cve_id, *e.aliases]) if a.upper() != primary.cve_id.upper()],
+        cap=15,
+    )
+    refs = _dedup_str_list([r for e in entries for r in e.references], cap=15)
+    cpes = _dedup_str_list([c for e in entries for c in e.cpe_matches], cap=20)
+    weaknesses = _dedup_str_list([w for e in entries for w in e.weaknesses], cap=12)
+    affected = _dedup_str_list([a for e in entries for a in e.affected_ranges], cap=15)
+    fixed = _dedup_str_list([f for e in entries for f in e.fixed_versions], cap=15)
+    patches = _dedup_str_list([p for e in entries for p in e.patch_urls], cap=12)
+    exploits = []
+    seen_urls: set[str] = set()
+    for e in entries:
+        for exp in e.exploits:
+            u = exp.get("url", "")
+            if u not in seen_urls:
+                seen_urls.add(u)
+                exploits.append(exp)
+
+    return CVEEntry(
+        cve_id=primary.cve_id,
+        description=desc,
+        severity=severity,
+        cvss_score=cvss_score,
+        cvss_vector=cvss_vector,
+        published=published,
+        modified=modified,
+        references=refs,
+        cpe_matches=cpes,
+        weaknesses=weaknesses,
+        exploits=exploits,
+        source=" + ".join(sources) or primary.source,
+        aliases=aliases,
+        affected_ranges=affected,
+        fixed_versions=fixed,
+        patch_urls=patches,
+    )
+
+
+def _merge_entry_lists(*lists: list[CVEEntry]) -> list[CVEEntry]:
+    """Deduplicate and merge CVEEntry lists across NVD / OSV / GHSA sources."""
+    groups: dict[str, list[CVEEntry]] = {}
+    alias_to_key: dict[str, str] = {}
+    for entry_list in lists:
+        for entry in entry_list:
+            candidates = [entry.cve_id.upper(), *(a.upper() for a in entry.aliases)]
+            key = next((alias_to_key[c] for c in candidates if c in alias_to_key), "")
+            if not key:
+                cve_cand = next((c for c in candidates if _CVE_ID_RE.match(c)), "")
+                key = cve_cand or (candidates[0] if candidates else "")
+            if not key:
+                continue
+            groups.setdefault(key, []).append(entry)
+            for c in candidates:
+                alias_to_key[c] = key
+    merged = [_merge_entries(group) for group in groups.values()]
+    merged.sort(key=lambda e: (_cve_year(e.cve_id), e.cvss_score), reverse=True)
+    return merged
 
 
 # ── HTTP helpers ─────────────────────────────────────────────────────────────
@@ -225,6 +579,220 @@ async def search_cve(
     return results
 
 
+def _github_advisory_headers() -> dict[str, str]:
+    """Auth headers scoped strictly to api.github.com requests."""
+    headers = {
+        "User-Agent": "VulnClaw/0.3 Advisory-Lookup",
+        "Accept": "application/vnd.github+json",
+    }
+    token = (
+        str(os.environ.get("GITHUB_TOKEN", "") or "").strip()
+        or str(os.environ.get("GH_TOKEN", "") or "").strip()
+    )
+    if not token:
+        try:
+            from vulnclaw.config.settings import load_config
+
+            token = str(getattr(getattr(load_config(), "recon", None), "github_token", "") or "").strip()
+        except Exception:
+            token = ""
+    if token:
+        headers["Authorization"] = f"Bearer {token}"
+    return headers
+
+
+async def lookup_osv_id(
+    vuln_id: str,
+    *,
+    timeout: float = 15.0,
+    client: Optional[httpx.AsyncClient] = None,
+) -> Optional[CVEEntry]:
+    """Look up a CVE, GHSA, PYSEC, RUSTSEC, or GO advisory on api.osv.dev."""
+    vid = str(vuln_id or "").strip()
+    if not vid:
+        return None
+    try:
+        async with _client_ctx(client, timeout, "") as c:
+            resp = await c.get(f"{OSV_VULN_URL}/{vid}", headers={"Accept": "application/json"})
+            if resp.status_code != 200:
+                return None
+            data = resp.json()
+            if not isinstance(data, dict) or not data.get("id"):
+                return None
+            return _parse_osv_item(data)
+    except (httpx.HTTPError, ValueError):
+        return None
+
+
+async def query_osv(
+    package: str,
+    *,
+    version: str = "",
+    ecosystem: str = "",
+    max_results: int = 20,
+    timeout: float = 15.0,
+    client: Optional[httpx.AsyncClient] = None,
+) -> list[CVEEntry]:
+    """Query api.osv.dev for advisories affecting a package (and optional version)."""
+    pkg = str(package or "").strip()
+    if not pkg:
+        return []
+    pkg_obj: dict[str, str] = {"name": pkg}
+    osv_eco = _normalize_ecosystem(ecosystem)
+    if osv_eco:
+        pkg_obj["ecosystem"] = osv_eco
+    payload: dict[str, Any] = {"package": pkg_obj}
+    ver = str(version or "").strip()
+    if ver:
+        payload["version"] = ver
+
+    try:
+        async with _client_ctx(client, timeout, "") as c:
+            resp = await c.post(
+                OSV_QUERY_URL,
+                json=payload,
+                headers={"Accept": "application/json"},
+            )
+            if resp.status_code != 200:
+                return []
+            data = resp.json()
+            if not isinstance(data, dict):
+                return []
+            vulns = data.get("vulns") or []
+            entries = [
+                _parse_osv_item(v)
+                for v in vulns[:max_results]
+                if isinstance(v, dict) and v.get("id")
+            ]
+            entries.sort(key=lambda e: (_cve_year(e.cve_id), e.cvss_score), reverse=True)
+            return entries
+    except (httpx.HTTPError, ValueError):
+        return []
+
+
+async def search_ghsa(
+    *,
+    cve_id: str = "",
+    ghsa_id: str = "",
+    package: str = "",
+    version: str = "",
+    ecosystem: str = "",
+    max_results: int = 20,
+    timeout: float = 15.0,
+    client: Optional[httpx.AsyncClient] = None,
+) -> list[CVEEntry]:
+    """Query GitHub Security Advisories (https://api.github.com/advisories)."""
+    params: dict[str, Any] = {
+        "per_page": max(1, min(max_results, 30)),
+        "sort": "published",
+        "direction": "desc",
+    }
+    if cve_id:
+        params["cve_id"] = str(cve_id).strip().upper()
+    if ghsa_id:
+        params["ghsa_id"] = str(ghsa_id).strip()
+    osv_eco = _normalize_ecosystem(ecosystem)
+    if osv_eco:
+        gh_eco = _OSV_TO_GHSA_ECOSYSTEM.get(osv_eco, osv_eco.lower())
+        params["ecosystem"] = gh_eco
+    pkg = str(package or "").strip()
+    ver = str(version or "").strip()
+    if pkg:
+        params["affects"] = f"{pkg}@{ver}" if ver else pkg
+
+    headers = _github_advisory_headers()
+    try:
+        async with _client_ctx(client, timeout, "") as c:
+            resp = await c.get(GITHUB_ADVISORIES_URL, params=params, headers=headers)
+            if resp.status_code == 200:
+                data = resp.json()
+                if isinstance(data, list):
+                    return [
+                        _parse_ghsa_item(row)
+                        for row in data[:max_results]
+                        if isinstance(row, dict) and (row.get("ghsa_id") or row.get("cve_id"))
+                    ]
+            if ghsa_id:
+                direct = await c.get(
+                    f"{GITHUB_ADVISORIES_URL}/{str(ghsa_id).strip()}", headers=headers
+                )
+                if direct.status_code == 200:
+                    item = direct.json()
+                    if isinstance(item, dict) and (item.get("ghsa_id") or item.get("cve_id")):
+                        return [_parse_ghsa_item(item)]
+    except (httpx.HTTPError, ValueError):
+        return []
+    return []
+
+
+async def lookup_advisory_id(
+    advisory_id: str,
+    *,
+    timeout: float = 15.0,
+    client: Optional[httpx.AsyncClient] = None,
+    with_exploits: bool = True,
+) -> Optional[CVEEntry]:
+    """Look up a non-CVE advisory id (GHSA/PYSEC/RUSTSEC/GO) via OSV and GHSA."""
+    adv_id = str(advisory_id or "").strip()
+    if not adv_id:
+        return None
+    found: list[CVEEntry] = []
+    osv_entry = await lookup_osv_id(adv_id, timeout=timeout, client=client)
+    if osv_entry is not None:
+        found.append(osv_entry)
+    if _GHSA_ID_RE.match(adv_id):
+        found.extend(await search_ghsa(ghsa_id=adv_id, timeout=timeout, client=client))
+    if not found:
+        return None
+    entry = _merge_entries(found)
+    if with_exploits:
+        query_term = entry.cve_id if _CVE_ID_RE.match(entry.cve_id) else adv_id
+        entry.exploits = await search_exploits(query_term, client=client, timeout=timeout)
+    return entry
+
+
+async def search_advisories(
+    package: str,
+    *,
+    version: str = "",
+    ecosystem: str = "",
+    max_results: int = 20,
+    timeout: float = 15.0,
+    client: Optional[httpx.AsyncClient] = None,
+) -> list[CVEEntry]:
+    """Search OSV + GitHub Security Advisories for a package and optional version."""
+    osv_eco = _normalize_ecosystem(ecosystem)
+    osv_task = (
+        query_osv(
+            package,
+            version=version,
+            ecosystem=osv_eco,
+            max_results=max_results,
+            timeout=timeout,
+            client=client,
+        )
+        if osv_eco
+        else asyncio.sleep(0, result=[])
+    )
+    ghsa_task = search_ghsa(
+        package=package,
+        version=version,
+        ecosystem=osv_eco,
+        max_results=max_results,
+        timeout=timeout,
+        client=client,
+    )
+    osv_res, ghsa_res = await asyncio.gather(osv_task, ghsa_task, return_exceptions=True)
+    lists: list[list[CVEEntry]] = []
+    if isinstance(osv_res, list) and osv_res:
+        lists.append(osv_res)
+    if isinstance(ghsa_res, list) and ghsa_res:
+        lists.append(ghsa_res)
+    if not lists:
+        return []
+    return _merge_entry_lists(*lists)[:max_results]
+
+
 async def lookup_cve_id(
     cve_id: str,
     *,
@@ -233,8 +801,9 @@ async def lookup_cve_id(
     client: Optional[httpx.AsyncClient] = None,
     rate_limit: bool = True,
     with_exploits: bool = True,
+    with_advisories: bool = True,
 ) -> Optional[CVEEntry]:
-    """Look up a specific CVE by ID (e.g. CVE-2021-44228)."""
+    """Look up a specific CVE by ID across NVD, with OSV/GHSA enrichment and fallback."""
     cve_id = cve_id.strip().upper()
     if not _CVE_ID_RE.match(cve_id):
         return None
@@ -242,15 +811,33 @@ async def lookup_cve_id(
     if rate_limit:
         await _nvd_rate_limit(bool(api_key))
 
+    records: list[CVEEntry] = []
     try:
         async with _client_ctx(client, timeout, api_key) as c:
-            resp = await c.get(NVD_API_BASE, params={"cveId": cve_id})
-            resp.raise_for_status()
-            data = resp.json()
-            vulns = data.get("vulnerabilities", [])
-            if not vulns:
+            try:
+                resp = await c.get(NVD_API_BASE, params={"cveId": cve_id})
+                if resp.status_code == 200:
+                    data = resp.json()
+                    vulns = data.get("vulnerabilities", []) if isinstance(data, dict) else []
+                    if vulns:
+                        records.append(_parse_nvd_item(vulns[0]))
+            except (httpx.HTTPError, ValueError):
+                pass
+
+            if with_advisories:
+                osv_res, ghsa_res = await asyncio.gather(
+                    lookup_osv_id(cve_id, timeout=timeout, client=c),
+                    search_ghsa(cve_id=cve_id, max_results=5, timeout=timeout, client=c),
+                    return_exceptions=True,
+                )
+                if isinstance(osv_res, CVEEntry):
+                    records.append(osv_res)
+                if isinstance(ghsa_res, list):
+                    records.extend(ghsa_res)
+
+            if not records:
                 return None
-            entry = _parse_nvd_item(vulns[0])
+            entry = _merge_entries(records)
             if with_exploits:
                 entry.exploits = await search_exploits(cve_id, client=c, timeout=timeout)
             return entry
@@ -371,10 +958,22 @@ def format_cve_report(cves: list[CVEEntry], title: str = "CVE Results") -> str:
     for cve in cves[:5]:
         lines.append(f"### {cve.cve_id} — CVSS {cve.cvss_score} ({cve.severity_label})")
         lines.append(f"\n{cve.description}\n")
+        if cve.source and cve.source != "NVD":
+            lines.append(f"**Source:** {cve.source}")
+        if cve.aliases:
+            lines.append(f"**Aliases:** {', '.join(cve.aliases[:8])}")
+        if cve.affected_ranges:
+            lines.append(f"**Affected:** {'; '.join(cve.affected_ranges[:6])}")
+        if cve.fixed_versions:
+            lines.append(f"**Fixed versions:** {', '.join(cve.fixed_versions[:8])}")
         if cve.weaknesses:
             lines.append(f"**Weaknesses:** {', '.join(cve.weaknesses)}")
         if cve.published:
             lines.append(f"**Published:** {cve.published}")
+        if cve.patch_urls:
+            lines.append("\n**Patch / Fix URLs (inspect for vulnerable sinks & params):**")
+            for pu in cve.patch_urls[:5]:
+                lines.append(f"- {pu}")
         if cve.references:
             lines.append("\n**References:**")
             for ref in cve.references[:5]:
@@ -401,10 +1000,15 @@ def _resolve_nvd_key(agent: Any) -> str:
 
 
 async def cve_lookup_tool(agent: Any, args: dict[str, Any]) -> str:
-    """Agent tool: look up CVEs by keyword or CVE-ID against NVD."""
+    """Agent tool: look up CVEs / advisories across NVD, OSV, and GitHub Advisories."""
     query = str(args.get("query", "") or "").strip()
+    package = str(args.get("package", "") or "").strip()
+    version = str(args.get("version", "") or "").strip()
+    ecosystem = str(args.get("ecosystem", "") or "").strip()
+    if not query and not package:
+        return "[cve_lookup] error: 'query' (or 'package') is required (e.g. a keyword, CVE-ID, or GHSA-ID)."
     if not query:
-        return "[cve_lookup] error: 'query' is required (a keyword or a CVE-ID)."
+        query = f"{package} {version}".strip()
     try:
         limit = int(args.get("limit", 5) or 5)
     except (TypeError, ValueError):
@@ -416,10 +1020,37 @@ async def cve_lookup_tool(agent: Any, args: dict[str, Any]) -> str:
     if _CVE_ID_RE.match(query.upper()):
         entry = await lookup_cve_id(query, api_key=api_key)
         if entry is None:
-            return f"[cve_lookup] No NVD record found for {query.upper()}."
+            return f"[cve_lookup] No NVD/OSV/GHSA record found for {query.upper()}."
         return format_cve_report([entry], title=f"CVE detail: {query.upper()}")
 
-    entries = await search_cve(query, max_results=limit, api_key=api_key)
+    if _ADVISORY_ID_RE.match(query.upper()):
+        adv_entry = await lookup_advisory_id(query)
+        if adv_entry is None:
+            return f"[cve_lookup] No OSV/GHSA advisory found for {query}."
+        return format_cve_report([adv_entry], title=f"Advisory detail: {adv_entry.cve_id}")
+
+    semver_match = _SEMVER_QUERY_RE.match(query)
+    if package or version or ecosystem or semver_match:
+        pkg_name = package or (semver_match.group(1) if semver_match else query)
+        pkg_ver = version or (semver_match.group(2) if semver_match else "")
+        adv_res, nvd_res = await asyncio.gather(
+            search_advisories(
+                pkg_name,
+                version=pkg_ver,
+                ecosystem=ecosystem,
+                max_results=limit,
+            ),
+            search_cve(query, max_results=limit, api_key=api_key),
+            return_exceptions=True,
+        )
+        adv_list = adv_res if isinstance(adv_res, list) else []
+        entries = nvd_res if isinstance(nvd_res, list) else []
+        merged = _merge_entry_lists(adv_list, entries)[:limit]
+        if merged:
+            return format_cve_report(merged, title=f"CVE & Advisory search: {query}")
+    else:
+        entries = await search_cve(query, max_results=limit, api_key=api_key)
+
     if not entries:
         # The keyword matched nothing. Before reporting "not found", try the alias
         # route: NVD's keyword index does not know nicknames (measured: 'log4shell'
@@ -452,6 +1083,11 @@ async def cve_lookup_tool(agent: Any, args: dict[str, Any]) -> str:
                 lines.append(f"- [{repo['title']}]({repo['url']}) ⭐ {repo.get('stars', '')}")
             lines.append("")
             return "\n".join(lines)
+        ghsa_fallback = await search_ghsa(package=query, max_results=limit)
+        if ghsa_fallback:
+            return format_cve_report(
+                ghsa_fallback, title=f"Advisory search: {query} (GitHub Advisories)"
+            )
         return f"[cve_lookup] No CVEs found for '{query}'."
     # NVD answered, but its keyword index is a full-text match: for a product name it
     # returns everything that mentions the product, newest first only by relevance, so

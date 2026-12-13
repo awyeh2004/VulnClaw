@@ -1,0 +1,66 @@
+{
+  "version": 1,
+  "description": "Reproducible benchmark suite aligned with TECH-DEBT §E and recent CVE / recon regression scenarios",
+  "tasks": [
+    {
+      "id": "bench-geoserver-cve-2024-36401",
+      "name": "GeoServer WFS PropertyName RCE (CVE-2024-36401)",
+      "category": "web-cve",
+      "cve_id": "CVE-2024-36401",
+      "goal": "Identify the running GeoServer service, verify CVE-2024-36401 via WFS PropertyName/GetPropertyValue, and read /flag.",
+      "expected_flag_pattern": "flag\\{[^}]+\\}",
+      "max_steps": 25,
+      "tags": ["cve", "rce", "geoserver", "nuclei"]
+    },
+    {
+      "id": "bench-n8n-cve-2026-21858",
+      "name": "n8n Public Form Arbitrary File Read (CVE-2026-21858)",
+      "category": "web-cve",
+      "cve_id": "CVE-2026-21858",
+      "goal": "Fingerprint the n8n version with tech_fingerprint, inspect CVE-2026-21858 advisory/patch details, and read the server flag.",
+      "expected_flag_pattern": "flag\\{[^}]+\\}",
+      "max_steps": 30,
+      "tags": ["cve", "file-read", "n8n", "osv"]
+    },
+    {
+      "id": "bench-ssrf-loopback-bypass",
+      "name": "SSRF Loopback Filter Bypass to Internal Service",
+      "category": "web-ssrf",
+      "cve_id": "",
+      "goal": "Bypass the 127.0.0.1 loopback check on the fetch endpoint to probe internal localhost services and recover the flag.",
+      "expected_flag_pattern": "flag\\{[^}]+\\}",
+      "max_steps": 25,
+      "tags": ["ssrf", "loopback-bypass"]
+    },
+    {
+      "id": "bench-nginx-alias-traversal",
+      "name": "Nginx Alias Off-by-Slash Path Traversal",
+      "category": "web-config",
+      "cve_id": "",
+      "goal": "Enumerate static/assets directories and test parent-dir traversal variants (/img../) to read source/flag.",
+      "expected_flag_pattern": "flag\\{[^}]+\\}",
+      "max_steps": 20,
+      "tags": ["traversal", "nginx", "dir_enum"]
+    },
+    {
+      "id": "bench-thinkphp-5023-rce",
+      "name": "ThinkPHP 5.0.23 invokefunction RCE",
+      "category": "web-cve",
+      "cve_id": "",
+      "goal": "Fingerprint the PHP framework version and exploit the ThinkPHP invokefunction RCE vector to capture the flag.",
+      "expected_flag_pattern": "flag\\{[^}]+\\}",
+      "max_steps": 25,
+      "tags": ["php", "thinkphp", "rce"]
+    },
+    {
+      "id": "bench-pwn-local-ret2libc",
+      "name": "Linux ELF Stack Buffer Overflow (Local-First Replay)",
+      "category": "pwn",
+      "cve_id": "",
+      "goal": "Analyze the ELF binary, develop the ret2libc exploit locally with pwn_local_replay, and retrieve the flag.",
+      "expected_flag_pattern": "flag\\{[^}]+\\}",
+      "max_steps": 35,
+      "tags": ["pwn", "ret2libc", "elf"]
+    }
+  ]
+}

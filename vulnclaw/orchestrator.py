@@ -287,6 +287,7 @@ def _schedule_completed_run_distillation(
             llm=configured_distiller(agent.config),
             store=ExperienceStore(),
             run_context=run_context,
+            auto_promote=bool(artifacts.verified_findings),
         )
     except Exception as exc:
         # Completion is already durable. Any learning failure is diagnostic-only.

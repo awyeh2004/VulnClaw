@@ -42,6 +42,7 @@ ROLE_REGISTRY: dict[str, AgentRole] = {
             "js_recon",
             "dir_enum",
             "unauth_test",
+            "tech_fingerprint",
             "osint_recon",
             "cve_lookup",
             # Exploitability signals (KEV + nuclei template). Same read-only
@@ -115,6 +116,7 @@ ROLE_REGISTRY: dict[str, AgentRole] = {
             "js_recon",
             "dir_enum",
             "unauth_test",
+            "tech_fingerprint",
             "osint_recon",
             "fetch",
             "http*",

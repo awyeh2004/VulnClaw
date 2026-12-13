@@ -30,23 +30,23 @@
 
 ## 三、P2：隔离收口与平台/依赖清理（详见 `TECH-DEBT.md`）
 
-- [ ] **完善 `VULNCLAW_PROFILE` 数据目录自动隔离**：让 `sessions/`、`targets/`、`runs/`、`kb/`、`web_tasks.json` 在 `prod` profile 下可独立分离，降低手动配置 `VULNCLAW_CONFIG_DIR` 依赖。
-- [ ] **统一 CTF2 练习/比赛适配路由与身份字段**：按 `ChallengeRef.kind` 区分路由，将已生成的 `attachment_sha256` 接入实例身份与去重键。
-- [ ] **解耦 `mcp` SDK `<2.0` 版本锁定**：在 `pyproject.toml` 与传输封装层适配新版 SDK 命名。
+- [x] **完善 `VULNCLAW_PROFILE` 数据目录自动隔离**：已在 `vulnclaw/config/profile.py`、`settings.py`、`traffic/paths.py`、`run_context.py` 与 `scripts/profile_report.py` 实现 `sessions`、`targets`、`runs`、`kb`、`evidence`、`playbooks` 及状态 JSON 文件按 profile 后缀（`-prod`）自动隔离。
+- [x] **统一 CTF2 练习/比赛适配路由与身份字段**：已在 `vulnclaw/platforms/ctf2.py` 按 `ChallengeRef.kind`（practice/stage/daily）分流读取并显式拦截非法 practice env/submit 调用；在 `vulnclaw/agent/playbook.py` 接入 `attachment_sha256` 前缀/全量匹配与 `AutoNotes` 去重。
+- [x] **解耦 `mcp` SDK `<2.0` 版本锁定**：已在 `vulnclaw/mcp/transport_env.py`、`lifecycle.py`、`_probe_mixin.py` 与 `pyproject.toml` 兼容 `mcp 1.x`（`streamablehttp_client`）和 `mcp>=2.0`（`streamable_http_client + http_client`），放开为 `mcp>=1.0,<3.0`。
 
 ---
 
-## 四、解题能力与近期公开漏洞学习管线（待推进）
+## 四、解题能力与近期公开漏洞学习管线
 
-- [ ] **接入实时组件/版本公告源（OSV + GitHub Advisories）**
-  - 扩展 `vulnclaw/intel/cve.py`，支持通过 `api.osv.dev`（按生态包名+版本检索）和 GitHub Security Advisories 获取 NVD 尚未收录的近期漏洞详情。
-- [ ] **扩展只读研究白名单与公开模板/补丁正文读取**
-  - 扩充 `vulnclaw/config/url_utils.py` 中 `RESEARCH_HOSTS` 覆盖主流安全公告源；
-  - 让 `exploit_intel` / 情报工具支持直接读取并摘要化 `nuclei-templates` YAML 结构（请求形状、检测条件）以及参考提交 diff / PoC 说明，替代仅返回仓库名列表。
-- [ ] **新增组件与依赖精准指纹识别工具**
-  - 在 `vulnclaw/agent/recon_tools.py` 增加 `tech_fingerprint`（识别 HTTP 响应特征、构建清单、版本文件及附件中的依赖锁文件），自动提取 `(组件, 版本)` 并联动漏洞情报检索挂载到 Blackboard。
-- [ ] **打通 `solve()` 主循环的经验复用与近期 CVE 知识库同步**
-  - 将 `vulnclaw/agent/experience_context.py` 的 `build_experience_context` 接入 `solver.py`（目前仅 `AgentCore` 接入）；
-  - 为 `vulnclaw/kb/updater.py` 与 Playbook 库补充可维护的近期高危 CVE 结构化同步脚本，并探索针对已验证闭环 run 经验的分级晋升策略（在脱敏与质量门控前提下减少全部卡在 `pending` 人工审批）。
-- [ ] **构建可复现基准题集与多轮采样评估（N ≥ 3）**
-  - 围绕 `TECH-DEBT.md` §E 与近年公开复现环境建立基准评测集，结合 `turn_metrics` 量化验证每次优化在成功率、步数与 Token 消耗上的真实提升。
+- [x] **接入实时组件/版本公告源（OSV + GitHub Advisories）**
+  - 已扩展 `vulnclaw/intel/cve.py` 与 `vulnclaw/intel/tools.py`：接入 `api.osv.dev`（按漏洞 ID 或 `package+version+ecosystem`）与 GitHub Security Advisories（`/advisories`），并与 NVD 合并去重、补全受影响区间/修复版本/补丁链接。
+- [x] **扩展只读研究白名单与公开模板/补丁正文读取**
+  - 已扩充 `vulnclaw/config/url_utils.py` 中 `RESEARCH_HOSTS` 覆盖 OSV、Snyk、Huntr、Vulners、CISA、MITRE ATT&CK、HackTricks、GTFOBins、LOLBAS、PortSwigger 等研究域名（保持 `*.github.io` 不通配）；
+  - 已在 `vulnclaw/intel/exploit_intel.py` 与 `vulnclaw/intel/tools.py` 实现 `nuclei-templates` 路径缓存、模板 YAML 请求形状与匹配条件摘要，以及 GitHub commit/PR diff（`.patch`/`.diff`）与 PoC README 正文摘要读取（仅对 `RESEARCH_HOSTS` 发起且不外泄 GitHub token）。
+- [x] **新增组件与依赖精准指纹识别工具**
+  - 已在 `vulnclaw/agent/recon_tools.py`、`tool_schemas.py`、`builtin_tools.py`、`roles.py`、`tool_call_manager.py`、`tool_effects.py` 与 `constraint_policy.py` 新增并接入 `tech_fingerprint`：支持从 HTTP 响应头/Cookie/HTML/版本清单端点及本地锁文件提取 `(组件, 版本, ecosystem)`，写入 `session_state.recon_data`、联动 OSV/GHSA 检索并挂载观测事实与验证角度至 Blackboard。
+- [x] **打通 `solve()` 主循环的经验复用与近期 CVE 知识库同步**
+  - 已将 `vulnclaw/agent/experience_context.py` 的 `build_experience_context` 通过 `_solver_experience_context` 接入 `vulnclaw/agent/solver.py` 主循环系统提示词（空 store 不创建磁盘目录）；
+  - 已在 `vulnclaw/kb/updater.py` 与 `scripts/sync_recent_cves.py` 新增基于 CISA KEV + OSV/GHSA 的近期 CVE 同步脚本（支持 `--dry-run`、保留已有手写步骤）；在 `vulnclaw/agent/distiller.py` 与 `vulnclaw/orchestrator.py` 新增基于 flag/密钥脱敏与置信度/证据门控的分级自动晋升逻辑。
+- [x] **构建可复现基准题集与多轮采样评估（N ≥ 3）**
+  - 已新增 `benchmarks/suite.json` 基准题集配置、`vulnclaw/agent/solver.py` `turn_metrics` token 计数透出、`scripts/replay_turn_metrics.py` token 聚合解析与 `scripts/eval_benchmark.py`（强制 `N ≥ 3` 多轮采样统计通过率/步数/token 消耗并支持基线 regression diff 对比）。

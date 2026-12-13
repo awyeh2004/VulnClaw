@@ -14,7 +14,7 @@ from typing import Any
 from urllib.parse import urlparse
 
 from vulnclaw.config.schema import MCPServerConfig
-from vulnclaw.mcp.transport_env import _resolve_transport_env
+from vulnclaw.mcp.transport_env import _resolve_transport_env, open_streamable_http
 
 try:
     from mcp import ClientSession, StdioServerParameters
@@ -30,9 +30,14 @@ except ImportError:  # pragma: no cover
     sse_client = None  # type: ignore[assignment]
 
 try:
-    from mcp.client.streamable_http import streamablehttp_client
-except ImportError:  # pragma: no cover
-    streamablehttp_client = None  # type: ignore[assignment]
+    from mcp.client.streamable_http import (
+        streamable_http_client as streamablehttp_client,
+    )
+except ImportError:  # pragma: no cover - mcp 1.x without streamable_http_client
+    try:
+        from mcp.client.streamable_http import streamablehttp_client
+    except ImportError:  # pragma: no cover
+        streamablehttp_client = None  # type: ignore[assignment]
 
 
 class ProbeMixin:
@@ -211,8 +216,12 @@ class ProbeMixin:
         read_s = self._tool_timeout_seconds(config)
         try:
             headers = _resolve_transport_env(config.transport, server_name=server_name)
-            async with streamablehttp_client(
-                url, headers=headers, timeout=connect_s, sse_read_timeout=read_s
+            async with open_streamable_http(
+                streamablehttp_client,
+                url,
+                headers=headers,
+                connect_timeout=connect_s,
+                read_timeout=read_s,
             ) as (read_stream, write_stream, _get_session_id):
                 # read_timeout_seconds is deliberately left unset: the SDK has
                 # typed it as both float-seconds and timedelta across releases,

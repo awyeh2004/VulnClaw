@@ -41,7 +41,7 @@ from vulnclaw.mcp._probe_mixin import ProbeMixin
 from vulnclaw.mcp.media import MediaStore
 from vulnclaw.mcp.registry import HealthStatus, MCPRegistry
 from vulnclaw.mcp.session_owner import OwnedMcpSession, _describe_exception
-from vulnclaw.mcp.transport_env import _resolve_transport_env
+from vulnclaw.mcp.transport_env import _resolve_transport_env, open_streamable_http
 
 logger = logging.getLogger(__name__)
 
@@ -54,9 +54,14 @@ except ImportError:  # pragma: no cover - optional runtime dependency
     stdio_client = None
 
 try:
-    from mcp.client.streamable_http import streamablehttp_client
-except ImportError:  # pragma: no cover - optional runtime dependency
-    streamablehttp_client = None
+    from mcp.client.streamable_http import (
+        streamable_http_client as streamablehttp_client,
+    )
+except ImportError:  # pragma: no cover - mcp 1.x without streamable_http_client
+    try:
+        from mcp.client.streamable_http import streamablehttp_client
+    except ImportError:  # pragma: no cover - optional runtime dependency
+        streamablehttp_client = None
 
 try:
     from mcp.client.sse import sse_client
@@ -887,8 +892,12 @@ class MCPLifecycleManager(ProbeMixin, FetchMixin):
         read_s = self._tool_timeout_seconds(config)
 
         async def _factory() -> tuple[Any, Any, Any]:
-            cm = streamablehttp_client(
-                url, headers=headers, timeout=connect_s, sse_read_timeout=read_s
+            cm = open_streamable_http(
+                streamablehttp_client,
+                url,
+                headers=headers,
+                connect_timeout=connect_s,
+                read_timeout=read_s,
             )
             read_stream, write_stream, _get_session_id = await cm.__aenter__()
             return cm, read_stream, write_stream

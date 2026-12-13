@@ -1316,7 +1316,14 @@ async def execute_mcp_tool(agent: AgentContext, tool_name: str, args: dict[str, 
     if tool_name == "brute_force_login":
         return await execute_brute_force(agent, args)
 
-    if tool_name in {"space_search", "subdomain_enum", "js_recon", "dir_enum", "unauth_test"}:
+    if tool_name in {
+        "space_search",
+        "subdomain_enum",
+        "js_recon",
+        "dir_enum",
+        "unauth_test",
+        "tech_fingerprint",
+    }:
         from vulnclaw.agent import recon_tools
 
         dispatch = {
@@ -1325,6 +1332,7 @@ async def execute_mcp_tool(agent: AgentContext, tool_name: str, args: dict[str, 
             "js_recon": recon_tools.execute_js_recon,
             "dir_enum": recon_tools.execute_dir_enum,
             "unauth_test": recon_tools.execute_unauth_test,
+            "tech_fingerprint": recon_tools.execute_tech_fingerprint,
         }
         try:
             return await dispatch[tool_name](agent, args)
@@ -1672,6 +1680,7 @@ _TASK_TOOL_BUNDLES: dict[str, set[str]] = {
         "fetch",
         "nmap_scan",
         "dir_enum",
+        "tech_fingerprint",
         "source_extract",
         "runtime_diff_probe",
     },
@@ -1707,11 +1716,12 @@ _TASK_TOOL_BUNDLES: dict[str, set[str]] = {
         "bg_result",
         "fetch",
     },
-    "code": {"python_execute", "shell_command", "load_skill_reference", "source_extract", "evidence_view", "evidence_search"},
+    "code": {"python_execute", "shell_command", "load_skill_reference", "source_extract", "evidence_view", "evidence_search", "tech_fingerprint"},
     "web": {
         "fetch",
         "http_probe_batch",
         "dir_enum",
+        "tech_fingerprint",
         "brute_force_login",
         "source_extract",
         "runtime_diff_probe",
@@ -1726,11 +1736,13 @@ _TASK_TOOL_BUNDLES: dict[str, set[str]] = {
         "space_search",
         "unauth_test",
         "js_recon",
+        "tech_fingerprint",
     },
     "osint": {
         "space_search",
         "subdomain_enum",
         "js_recon",
+        "tech_fingerprint",
         "cve_lookup",
         # "Is this CVE worth pursuing" belongs with the OSINT lookups: same
         # read-only external sources, and the bundle already carries cve_lookup.

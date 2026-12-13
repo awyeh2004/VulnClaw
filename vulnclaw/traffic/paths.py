@@ -25,9 +25,10 @@ def evidence_root() -> Path:
     override = os.environ.get("VULNCLAW_EVIDENCE_DIR")
     if override:
         return Path(override)
+    from vulnclaw.config.profile import profile_dir
     from vulnclaw.config.settings import CONFIG_DIR
 
-    return CONFIG_DIR / "evidence"
+    return profile_dir(CONFIG_DIR, "evidence")
 
 
 def traffic_dir(base: str | Path | None = None) -> Path:

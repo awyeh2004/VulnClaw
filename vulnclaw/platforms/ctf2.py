@@ -365,6 +365,56 @@ class CTF2Adapter:
             )
         return ref.group, ref.id
 
+    @classmethod
+    def _require_practice_pair(cls, ref: ChallengeRef, *, action: str) -> tuple[str, str]:
+        if ref.kind == KIND_STAGE:
+            raise CTF2Error(
+                f"{ref.token()} cannot {action} via the practice REST adapter: "
+                "CTF2 competition/stage routes do not share practice endpoints "
+                "(use ctf2_*_competition_* MCP tools instead)."
+            )
+        if ref.kind == KIND_DAILY:
+            raise CTF2Error(
+                f"{ref.token()} cannot {action} directly via a daily ref: resolve "
+                "the underlying ctf2:practice:<practice_id>:<challenge_id> ref first."
+            )
+        if ref.kind != KIND_PRACTICE:
+            raise CTF2Error(
+                f"{ref.token()} cannot {action}: unsupported CTF2 ref kind {ref.kind!r}"
+            )
+        return cls._pair(ref)
+
+    @staticmethod
+    def _challenge_from_data(
+        ref: ChallengeRef,
+        challenge_id: str,
+        data: Mapping[str, Any],
+        raw: Any,
+    ) -> Challenge:
+        # Field names confirmed against the live platform: `is_solved`, `points`
+        # and `has_container`. (`hasSolved` / `score` are GCS's names -- using
+        # them here silently produced solved=False and an empty score.)
+        return Challenge(
+            ref=ref,
+            name=str(data.get("name") or challenge_id),
+            category=str(data.get("category") or ""),
+            difficulty=str(data.get("difficulty") or ""),
+            score=str(data.get("points") if data.get("points") is not None else ""),
+            description=str(data.get("description") or ""),
+            solved=bool(data.get("is_solved")),
+            needs_env=bool(data.get("has_container")),
+            attachments=extract_attachments(data),
+            raw=raw if isinstance(raw, Mapping) else {"raw": raw},
+        )
+
+    @staticmethod
+    def _unwrap_challenge_row(row: Mapping[str, Any]) -> dict[str, Any]:
+        nested = row.get("challenge")
+        outer = {k: v for k, v in row.items() if k != "challenge"}
+        if isinstance(nested, Mapping):
+            return {**outer, **nested}
+        return outer
+
     # -- listing -----------------------------------------------------------
 
     async def list_corpora(self) -> list[Corpus]:
@@ -472,30 +522,77 @@ class CTF2Adapter:
     # -- reading -----------------------------------------------------------
 
     async def read_challenge(self, ref: ChallengeRef) -> Challenge:
-        practice_id, challenge_id = self._pair(ref)
-        payload = await self.client.read_challenge(practice_id, challenge_id)
-        data = payload.get("data") if isinstance(payload, Mapping) else None
-        data = data if isinstance(data, Mapping) else {}
-        # Field names confirmed against the live platform: `is_solved`, `points`
-        # and `has_container`. (`hasSolved` / `score` are GCS's names -- using
-        # them here silently produced solved=False and an empty score.)
-        return Challenge(
-            ref=ref,
-            name=str(data.get("name") or challenge_id),
-            category=str(data.get("category") or ""),
-            difficulty=str(data.get("difficulty") or ""),
-            score=str(data.get("points") if data.get("points") is not None else ""),
-            description=str(data.get("description") or ""),
-            solved=bool(data.get("is_solved")),
-            needs_env=bool(data.get("has_container")),
-            attachments=extract_attachments(data),
-            raw=payload if isinstance(payload, Mapping) else {"raw": payload},
-        )
+        if ref.kind == KIND_PRACTICE:
+            practice_id, challenge_id = self._pair(ref)
+            payload = await self.client.read_challenge(practice_id, challenge_id)
+            data = payload.get("data") if isinstance(payload, Mapping) else None
+            data = data if isinstance(data, Mapping) else {}
+            return self._challenge_from_data(ref, challenge_id, data, payload)
+
+        if ref.kind == KIND_STAGE:
+            stage_id, challenge_id = self._pair(ref)
+            payload = await self.client.list_stage_challenges(stage_id, limit=100)
+            row = next(
+                (
+                    item
+                    for item in extract_rows(payload)
+                    if challenge_row_id(item) == challenge_id or _row_id(item) == challenge_id
+                ),
+                None,
+            )
+            if row is None:
+                raise CTF2Error(
+                    f"CTF2 stage {stage_id!r} challenge {challenge_id!r} not found in "
+                    "list_stage_challenges (use ctf2_list_competition_challenges / "
+                    "competition MCP tools for restricted competition stages)"
+                )
+            data = self._unwrap_challenge_row(row)
+            return self._challenge_from_data(ref, challenge_id, data, row)
+
+        if ref.kind == KIND_DAILY:
+            if not ref.id:
+                raise CTF2Error(
+                    f"{ref.token()} is not a challenge ref: CTF2 daily needs a challenge id"
+                )
+            payload = await self.client.list_daily(limit=50)
+            row = next(
+                (
+                    item
+                    for item in extract_rows(payload)
+                    if challenge_row_id(item) == ref.id or _row_id(item) == ref.id
+                ),
+                None,
+            )
+            if row is None:
+                raise CTF2Error(f"CTF2 daily challenge {ref.id!r} not found in list_daily")
+            data = self._unwrap_challenge_row(row)
+            raw: Any = row
+            practice_id = str(
+                data.get("practice_ground_id") or data.get("practice_id") or ""
+            ).strip()
+            if practice_id:
+                try:
+                    detail_payload = await self.client.read_challenge(practice_id, ref.id)
+                    detail_data = (
+                        detail_payload.get("data")
+                        if isinstance(detail_payload, Mapping)
+                        else None
+                    )
+                    if isinstance(detail_data, Mapping) and detail_data:
+                        data = {**data, **detail_data}
+                        raw = detail_payload
+                except Exception:
+                    pass
+            return self._challenge_from_data(ref, ref.id, data, raw)
+
+        raise CTF2Error(f"{ref.token()}: unsupported CTF2 ref kind {ref.kind!r}")
 
     # -- environment lifecycle ---------------------------------------------
 
     async def start_env(self, ref: ChallengeRef) -> EnvInfo:
-        practice_id, challenge_id = self._pair(ref)
+        practice_id, challenge_id = self._require_practice_pair(
+            ref, action="start environment"
+        )
         payload = await self.client.start_environment(practice_id, challenge_id)
         info = normalize_target_payload(payload, ref)
         if info.state in (base.STATE_NONE, base.STATE_STARTING):
@@ -517,7 +614,9 @@ class CTF2Adapter:
         return info
 
     async def read_env(self, ref: ChallengeRef) -> EnvInfo | None:
-        practice_id, challenge_id = self._pair(ref)
+        practice_id, challenge_id = self._require_practice_pair(
+            ref, action="read environment"
+        )
         # The Open API environment route (agent PAT) carries the same
         # status/access_urls/nc_ssl/expires_at payload the session target
         # lookup gives, and measured 2026-10-04 it is the more reliable of the
@@ -541,7 +640,9 @@ class CTF2Adapter:
         return normalize_target_payload(payload, ref)
 
     async def stop_env(self, ref: ChallengeRef) -> None:
-        practice_id, challenge_id = self._pair(ref)
+        practice_id, challenge_id = self._require_practice_pair(
+            ref, action="stop environment"
+        )
         if not self.client.api_token() and not self.client.session_token():
             raise CTF2Error(
                 "releasing a CTF2 target needs a credential: VULNCLAW_CTF2_API_KEY "
@@ -554,7 +655,9 @@ class CTF2Adapter:
     # -- submission --------------------------------------------------------
 
     async def submit_flag(self, ref: ChallengeRef, flag: str) -> SubmitResult:
-        practice_id, challenge_id = self._pair(ref)
+        practice_id, challenge_id = self._require_practice_pair(
+            ref, action="submit flag"
+        )
         payload = await self.client.submit_flag(practice_id, challenge_id, flag)
         return SubmitResult(
             accepted=submit_accepted(payload),

@@ -263,10 +263,9 @@ def _playbook_dir() -> Path:
     profile is read at import time, exactly like ``CONFIG_DIR`` itself.
     """
     try:
-        from vulnclaw.config.profile import current_profile
+        from vulnclaw.config.profile import profile_dir
 
-        if current_profile() == "prod":
-            return CONFIG_DIR / "playbooks-prod"
+        return profile_dir(CONFIG_DIR, "playbooks")
     except Exception:  # noqa: BLE001 - never break recall on a policy read error
         pass
     return CONFIG_DIR / "playbooks"
@@ -506,6 +505,7 @@ class Playbook:
     identity_version: int = 0
     target_ref: str = ""
     target_hash: str = ""
+    attachment_sha256: list[str] = field(default_factory=list)
     _tokens: set[str] = field(default_factory=set, repr=False)
 
     @property
@@ -562,13 +562,16 @@ class Playbook:
             "source": self.source,
             "updated_at": self.updated_at,
         }
+        hashes = normalize_attachment_hashes(self.attachment_sha256)
         # Identity fields only when set, so legacy notes round-trip byte-identically.
-        if self.identity_version:
-            meta["identity_version"] = str(self.identity_version)
+        if self.identity_version or hashes:
+            meta["identity_version"] = str(self.identity_version or 1)
         if self.target_ref:
             meta["target_ref"] = self.target_ref
         if self.target_hash:
             meta["target_hash"] = self.target_hash
+        if hashes:
+            meta["attachment_sha256"] = ", ".join(hashes)
         return meta
 
     @classmethod
@@ -596,6 +599,7 @@ class Playbook:
             identity_version=int(meta.get("identity_version", 0) or 0),
             target_ref=str(meta.get("target_ref", "") or ""),
             target_hash=str(meta.get("target_hash", "") or ""),
+            attachment_sha256=normalize_attachment_hashes(meta.get("attachment_sha256")),
             # Notes written before `source` existed are recognised by the name
             # capture_run_notes always used, so a legacy store is not silently
             # reclassified as curated (that would defeat the reserve below).
@@ -716,15 +720,23 @@ def lookup_playbook(fingerprint: str, *, limit: int = 3, min_score: float = 0.15
     # min_score so an exact-ref note always clears the gate, and applies BEFORE
     # the filter. Legacy notes (no target_ref) and ref-less queries are unchanged.
     query_ref = derive_target_ref(fingerprint)
-    scored: list[tuple[float, int, Playbook]] = []
+    query_hashes = derive_attachment_hashes(fingerprint)
+    scored: list[tuple[bool, float, int, Playbook]] = []
     for pb in list_playbooks():
         s = pb.score(fingerprint)
-        if query_ref and pb.target_ref and pb.target_ref == query_ref:
+        ref_match = bool(query_ref and pb.target_ref and pb.target_ref == query_ref)
+        hash_match = bool(
+            query_hashes
+            and pb.attachment_sha256
+            and _hashes_match(pb.attachment_sha256, query_hashes)
+        )
+        identity_match = ref_match or hash_match
+        if identity_match:
             s = max(s, 0.6)
         if s >= min_score:
-            scored.append((s, len(query_tokens & pb.identity_tokens()), pb))
-    # Stable ranking: higher score first; more overlap, then validated-before-draft
-    # on ties.
+            scored.append((identity_match, s, len(query_tokens & pb.identity_tokens()), pb))
+    # Stable ranking: exact identity first, higher score, more overlap, then
+    # validated-before-draft on ties.
     #
     # The third key was `0 if validated else 1` under `reverse=True`, i.e. a DRAFT
     # outranked a validated note on a tie -- the exact opposite of what this comment,
@@ -732,11 +744,11 @@ def lookup_playbook(fingerprint: str, *, limit: int = 3, min_score: float = 0.15
     # Written as a boolean it cannot be read the wrong way round again: True sorts after
     # False, so under reverse=True the validated note comes first.
     scored.sort(
-        key=lambda item: (item[0], item[1], item[2].status == "validated"),
+        key=lambda item: (item[0], item[1], item[2], item[3].status == "validated"),
         reverse=True,
     )
     result = []
-    for score, overlap, pb in scored[: limit if limit and limit > 0 else 3]:
+    for identity_match, score, overlap, pb in scored[: limit if limit and limit > 0 else 3]:
         result.append(
             {
                 "name": pb.name or pb.slug,
@@ -745,6 +757,7 @@ def lookup_playbook(fingerprint: str, *, limit: int = 3, min_score: float = 0.15
                 "source": pb.source,
                 "score": round(score, 3),
                 "overlap_tokens": overlap,
+                "identity_match": identity_match,
                 "fingerprint": pb.fingerprint,
                 "steps": pb.steps,
             }
@@ -1215,7 +1228,12 @@ def _is_a_better_merge_candidate(candidate: dict[str, Any], current: dict[str, A
     The overlap is also the number reported in the run log, so it must describe the
     key that actually carried the hit.
     """
-    return (int(candidate.get("overlap_tokens", 0) or 0), candidate["score"]) > (
+    return (
+        bool(candidate.get("identity_match")),
+        int(candidate.get("overlap_tokens", 0) or 0),
+        candidate["score"],
+    ) > (
+        bool(current.get("identity_match")),
         int(current.get("overlap_tokens", 0) or 0),
         current["score"],
     )
@@ -1424,6 +1442,7 @@ def lookup_playbook_multi(
         )
     rows.sort(
         key=lambda r: (
+            bool(r.get("identity_match")),
             bool(r.get("vuln_class_agrees", True)),
             # Rarest shared token first (lower df = more discriminating). This is
             # the rank that separates "shares the challenge's own name" from
@@ -1440,7 +1459,8 @@ def lookup_playbook_multi(
     surviving = [
         row
         for row in rows
-        if _clears_overlap_floor(
+        if row.get("identity_match")
+        or _clears_overlap_floor(
             _tokenize(str(row.get("query", "") or "")),
             note_tokens.get(row["slug"], set()),
             df,
@@ -1475,6 +1495,7 @@ def save_playbook(
     slug: Optional[str] = None,
     source: str = SOURCE_CURATED,
     target_ref: str = "",
+    attachment_sha256: Optional[Sequence[str]] = None,
 ) -> dict[str, Any]:
     """Persist (or cover-update) a playbook. Returns a small ack dict.
 
@@ -1492,7 +1513,8 @@ def save_playbook(
     ``target_ref`` (audit item A): the stable platform reference, persisted as a
     STRUCTURED identity field (plus its hash and identity_version=1) so template-
     shaped goals get an identity tie-break instead of relying on token overlap
-    alone. Empty = legacy shape, nothing extra is written.
+    alone. ``attachment_sha256`` stores normalized SHA-256 digests for attachment
+    identity recall and AutoNotes deduplication. Empty = legacy shape, nothing extra is written.
     """
     ensure_dirs()
 
@@ -1516,6 +1538,8 @@ def save_playbook(
     name = _single_line(_fingerprint_flags(str(name or "")))
     fingerprint = _single_line(_fingerprint_flags(str(fingerprint or "")))
     steps = _fingerprint_flags(stripped)
+    hashes = normalize_attachment_hashes(attachment_sha256)
+    ref_single = _single_line(target_ref) if target_ref else ""
 
     status = "validated" if status == "validated" else "draft"
     source = SOURCE_AUTO if str(source or "").strip().lower() == SOURCE_AUTO else SOURCE_CURATED
@@ -1524,37 +1548,63 @@ def save_playbook(
     slug = _slugify(_fingerprint_flags(str(slug))) if slug else _slugify(name)
     from datetime import datetime, timezone
 
+    existing_notes = list_playbooks()
+    matched_existing: Optional[Playbook] = None
     # Cover-update: if a same-name playbook exists, keep the same slug. Both sides are
     # compared after redaction (the read path redacts `existing.name`), so a note whose
     # stored name still holds a flag is recognised instead of being duplicated.
-    for existing in list_playbooks():
-        if existing.name and existing.name.strip().lower() == name.strip().lower():
+    # Auto-captured notes never cover-update a curated note even if names/identities overlap.
+    for existing in existing_notes:
+        if (
+            existing.name
+            and existing.name.strip().lower() == name.strip().lower()
+            and (source != SOURCE_AUTO or existing.is_auto)
+        ):
+            matched_existing = existing
             slug = existing.slug
             break
-    else:
-        if (PLAYBOOKS_DIR / f"{slug}.md").exists():
-            # A STABLE digest, not `hash(fingerprint)` (round7, still open at round9).
-            # CPython randomises str hashing per process (PYTHONHASHSEED), so the same
-            # collision produced a DIFFERENT slug in every run: the store's "one file per
-            # challenge family, updated in place" rule silently became "write yet another
-            # note", and the duplicate then competes with the original in every lookup.
-            # The digest only has to disambiguate, not be cryptographic.
-            # Round14 F-D: the 4-hex suffix is only 16 bits, and the suffixed name was
-            # written with no further check — a second note whose fingerprint hashed to
-            # the same prefix silently OVERWROTE the first (measured with three
-            # same-shaped Chinese targets collapsing onto slug "autonotes"). Widen the
-            # same digest until the name is free instead of writing over it; a full
-            # 256-bit digest match means an identical fingerprint, where the timestamp
-            # tail below merely trades the old silent loss for a visible extra note.
-            digest = sha256(fingerprint.encode("utf-8")).hexdigest()
-            candidate = f"{slug}-{digest[:4]}"
-            width = 4
-            while (PLAYBOOKS_DIR / f"{candidate}.md").exists() and width < len(digest):
-                width += 2
-                candidate = f"{slug}-{digest[:width]}"
-            if (PLAYBOOKS_DIR / f"{candidate}.md").exists():
-                candidate = f"{candidate}-{datetime.now(timezone.utc).strftime('%H%M%S')}"
-            slug = candidate
+
+    if matched_existing is None and source == SOURCE_AUTO and (ref_single or hashes):
+        for existing in existing_notes:
+            if not existing.is_auto:
+                continue
+            if (ref_single and existing.target_ref and existing.target_ref == ref_single) or (
+                hashes
+                and existing.attachment_sha256
+                and _hashes_match(existing.attachment_sha256, hashes)
+            ):
+                matched_existing = existing
+                slug = existing.slug
+                break
+
+    if matched_existing is not None:
+        if matched_existing.attachment_sha256:
+            hashes = normalize_attachment_hashes([*matched_existing.attachment_sha256, *hashes])
+        if not ref_single and matched_existing.target_ref:
+            ref_single = matched_existing.target_ref
+    elif (PLAYBOOKS_DIR / f"{slug}.md").exists():
+        # A STABLE digest, not `hash(fingerprint)` (round7, still open at round9).
+        # CPython randomises str hashing per process (PYTHONHASHSEED), so the same
+        # collision produced a DIFFERENT slug in every run: the store's "one file per
+        # challenge family, updated in place" rule silently became "write yet another
+        # note", and the duplicate then competes with the original in every lookup.
+        # The digest only has to disambiguate, not be cryptographic.
+        # Round14 F-D: the 4-hex suffix is only 16 bits, and the suffixed name was
+        # written with no further check — a second note whose fingerprint hashed to
+        # the same prefix silently OVERWROTE the first (measured with three
+        # same-shaped Chinese targets collapsing onto slug "autonotes"). Widen the
+        # same digest until the name is free instead of writing over it; a full
+        # 256-bit digest match means an identical fingerprint, where the timestamp
+        # tail below merely trades the old silent loss for a visible extra note.
+        digest = sha256(fingerprint.encode("utf-8")).hexdigest()
+        candidate = f"{slug}-{digest[:4]}"
+        width = 4
+        while (PLAYBOOKS_DIR / f"{candidate}.md").exists() and width < len(digest):
+            width += 2
+            candidate = f"{slug}-{digest[:width]}"
+        if (PLAYBOOKS_DIR / f"{candidate}.md").exists():
+            candidate = f"{candidate}-{datetime.now(timezone.utc).strftime('%H%M%S')}"
+        slug = candidate
 
     updated_at = datetime.now(timezone.utc).isoformat()
     lines = [
@@ -1565,14 +1615,16 @@ def save_playbook(
         f"source: {source}",
         f"updated_at: {updated_at}",
     ]
-    if target_ref:
+    if ref_single or hashes:
+        lines.append("identity_version: 1")
+    if ref_single:
         # Hash the value AS STORED: the ref line is collapsed to one line, so a
         # hash taken from the pre-collapse original would never match a hash any
         # future consumer recomputes from the stored line (round22, 2026-10-29).
-        ref_single = _single_line(target_ref)
-        lines.append("identity_version: 1")
         lines.append(f"target_ref: {ref_single}")
         lines.append(f"target_hash: {_target_ref_hash(ref_single)}")
+    if hashes:
+        lines.append(f"attachment_sha256: {', '.join(hashes)}")
     lines += [
         "---",
         "",
@@ -1634,6 +1686,100 @@ def _target_ref_hash(ref: str) -> str:
     if not ref:
         return ""
     return sha256(ref.encode("utf-8")).hexdigest()[:16]
+
+
+_HEX_HASH_RE = re.compile(r"^[0-9a-f]{16,64}$")
+_EXPLICIT_SHA256_RE = re.compile(
+    r"(?<![a-z0-9])sha256[:=]\s*([0-9a-f]{16,64})(?![0-9a-f])",
+    re.IGNORECASE,
+)
+_URL_SCHEME_RE = re.compile(r"[A-Za-z][A-Za-z0-9+.-]*://[^\s'\"`<>|;,\r\n)]+")
+_PATH_CANDIDATE_RE = re.compile(
+    r"(?:[A-Za-z]:[\\/]|\\\\|/)[^\s'\"`<>|;,\r\n()]+|(?:[A-Za-z0-9_.\-]+[/\\])+[A-Za-z0-9_.\-]+"
+)
+_MAX_HASH_FILE_BYTES = 64 * 1024 * 1024
+
+
+def normalize_attachment_hashes(raw: Any) -> list[str]:
+    """Normalize explicit hex strings or frontmatter values to unique lowercase SHA-256 digests."""
+    if raw is None or raw == "":
+        return []
+    tokens: list[str] = []
+    items = [raw] if isinstance(raw, str) else list(raw) if isinstance(raw, (list, tuple, set)) else []
+    for item in items:
+        text = str(item or "").strip()
+        if text.startswith("[") and text.endswith("]"):
+            text = text[1:-1]
+        for part in re.split(r"[\s,;]+", text):
+            cleaned = part.strip().strip("'\"").lower()
+            if cleaned.startswith("sha256:") or cleaned.startswith("sha256="):
+                cleaned = cleaned[7:].strip()
+            if _HEX_HASH_RE.fullmatch(cleaned):
+                tokens.append(cleaned)
+    seen: set[str] = set()
+    unique: list[str] = []
+    for tok in tokens:
+        if tok not in seen:
+            seen.add(tok)
+            unique.append(tok)
+    return [
+        tok
+        for tok in unique
+        if not any(len(other) > len(tok) and other.startswith(tok) for other in unique)
+    ]
+
+
+def _hash_local_file(path: Path) -> str:
+    try:
+        if not path.exists() or not path.is_file():
+            return ""
+        if path.stat().st_size > _MAX_HASH_FILE_BYTES:
+            return ""
+        h = sha256()
+        with path.open("rb") as fh:
+            for chunk in iter(lambda: fh.read(1024 * 1024), b""):
+                h.update(chunk)
+        return h.hexdigest().lower()
+    except (OSError, ValueError):
+        return ""
+
+
+def derive_attachment_hashes(*texts: str, include_files: bool = True) -> list[str]:
+    """Extract normalized SHA-256 digests from explicit ``sha256:...`` tokens and local files."""
+    found: list[str] = []
+    for raw in texts:
+        text = str(raw or "")
+        if not text.strip():
+            continue
+        for m in _EXPLICIT_SHA256_RE.finditer(text):
+            found.append(m.group(1))
+        if not include_files:
+            continue
+        direct = text.strip().strip("'\"")
+        if "://" not in direct and ("\n" not in direct):
+            digest = _hash_local_file(Path(direct))
+            if digest:
+                found.append(digest)
+        scrubbed = _URL_SCHEME_RE.sub(" ", text)
+        for m in _PATH_CANDIDATE_RE.finditer(scrubbed):
+            cand = m.group(0).rstrip(".,:;)]}")
+            if not cand:
+                continue
+            digest = _hash_local_file(Path(cand))
+            if digest:
+                found.append(digest)
+    return normalize_attachment_hashes(found)
+
+
+def _hashes_match(left: Sequence[str], right: Sequence[str]) -> bool:
+    """True when any normalized digest pair matches identically or on a >=16-hex prefix."""
+    lhs = normalize_attachment_hashes(left)
+    rhs = normalize_attachment_hashes(right)
+    for a in lhs:
+        for b in rhs:
+            if min(len(a), len(b)) >= 16 and (a == b or a.startswith(b) or b.startswith(a)):
+                return True
+    return False
 
 
 def _auto_notes_name(target: str) -> str:
@@ -1713,6 +1859,7 @@ def capture_run_notes(
     status: str = "draft",
     final_answer: str = "",
     out_reason: Optional[list[str]] = None,
+    attachment_sha256: Optional[Sequence[str]] = None,
 ) -> Optional[dict[str, Any]]:
     """Deterministically persist confirmed run conclusions as a draft playbook.
 
@@ -1844,6 +1991,13 @@ def capture_run_notes(
             "tokenizes to anything), so it was not written",
         )
         return None
+    resolved_hashes = normalize_attachment_hashes(
+        [
+            *(attachment_sha256 or ()),
+            *derive_attachment_hashes(target, goal),
+            *derive_attachment_hashes(steps, include_files=False),
+        ]
+    )
     return save_playbook(
         name=_auto_notes_name(target),
         fingerprint=fingerprint,
@@ -1851,6 +2005,7 @@ def capture_run_notes(
         status=status,
         source=SOURCE_AUTO,
         target_ref=derive_target_ref(target, goal),
+        attachment_sha256=resolved_hashes,
     )
 
 
@@ -2037,12 +2192,20 @@ def capture_run_notes_from_session(
             "tokenizes to anything), so it was not written",
         )
         return None
+    resolved_hashes = normalize_attachment_hashes(
+        [
+            *derive_attachment_hashes(target, goal),
+            *derive_attachment_hashes(steps, include_files=False),
+        ]
+    )
     return save_playbook(
         name=_auto_notes_name(target),
         fingerprint=fingerprint,
         steps=steps,
         status=status or ("validated" if agent_state.get("completed") else "draft"),
         source=SOURCE_AUTO,
+        target_ref=derive_target_ref(target, goal),
+        attachment_sha256=resolved_hashes,
     )
 
 
@@ -2079,12 +2242,21 @@ async def execute_playbook_tool(tool_name: str, args: dict[str, Any]) -> str:
         if not name or not fingerprint or not steps:
             return "[!] save_playbook requires name, fingerprint and steps"
         status = str(args.get("status") or "draft").strip().lower()
+        resolved_hashes = normalize_attachment_hashes(
+            [
+                *normalize_attachment_hashes(args.get("attachment_sha256")),
+                *derive_attachment_hashes(fingerprint),
+                *derive_attachment_hashes(steps, include_files=False),
+            ]
+        )
         ack = await asyncio.to_thread(
             save_playbook,
             name=name,
             fingerprint=fingerprint,
             steps=steps,
             status=status,
+            target_ref=derive_target_ref(fingerprint, steps),
+            attachment_sha256=resolved_hashes,
         )
         if "error" in ack:
             return f"[!] save_playbook rejected: {ack['error']}"

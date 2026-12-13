@@ -12,6 +12,7 @@ from typing import Any, Optional
 import yaml
 from pydantic import ValidationError
 
+from .profile import profile_dir, profile_file
 from .schema import (
     BUILTIN_MCP_SERVERS,
     PROVIDER_PRESETS,
@@ -70,13 +71,13 @@ _SUBAGENT_ENV_FIELDS: tuple[tuple[str, str, type], ...] = (
 
 CONFIG_DIR = Path(os.environ.get("VULNCLAW_CONFIG_DIR", str(Path.home() / ".vulnclaw")))
 CONFIG_FILE = CONFIG_DIR / "config.yaml"
-SESSIONS_DIR = CONFIG_DIR / "sessions"
-TARGETS_DIR = CONFIG_DIR / "targets"
-RUNS_DIR = CONFIG_DIR / "runs"
-KB_DIR = CONFIG_DIR / "kb"
+SESSIONS_DIR = profile_dir(CONFIG_DIR, "sessions")
+TARGETS_DIR = profile_dir(CONFIG_DIR, "targets")
+RUNS_DIR = profile_dir(CONFIG_DIR, "runs")
+KB_DIR = profile_dir(CONFIG_DIR, "kb")
 SKILLS_DIR = CONFIG_DIR / "skills"
-WEB_TASKS_FILE = CONFIG_DIR / "web_tasks.json"
-PYTHON_EXECUTE_AUDIT_FILE = CONFIG_DIR / "python_execute_audit.jsonl"
+WEB_TASKS_FILE = profile_file(CONFIG_DIR, "web_tasks.json")
+PYTHON_EXECUTE_AUDIT_FILE = profile_file(CONFIG_DIR, "python_execute_audit.jsonl")
 DEFAULT_OPENAI_USER_AGENT = "Mozilla/5.0"
 
 

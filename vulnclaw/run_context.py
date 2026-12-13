@@ -11,6 +11,7 @@ from pathlib import Path
 from typing import Any, Iterable
 from uuid import uuid4
 
+from vulnclaw.config.profile import profile_dir
 from vulnclaw.config.settings import CONFIG_DIR, ensure_dirs
 from vulnclaw.targets import Target
 from vulnclaw.utils.atomic_write import append_line_durable
@@ -236,7 +237,7 @@ def resolve_runs_root(
     config_runs_dir = getattr(getattr(config, "session", None), "runs_dir", None)
     if config_runs_dir:
         return Path(config_runs_dir).expanduser()
-    return CONFIG_DIR / "runs"
+    return profile_dir(CONFIG_DIR, "runs")
 
 
 def find_run_dir_by_run_id(

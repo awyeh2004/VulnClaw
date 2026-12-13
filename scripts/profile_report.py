@@ -24,20 +24,27 @@ REPO = Path(__file__).resolve().parent.parent
 
 
 def _resolve() -> dict[str, object]:
-    from vulnclaw.config.profile import current_profile
-    from vulnclaw.config.settings import CONFIG_DIR
     from vulnclaw.agent.playbook import PLAYBOOKS_DIR
+    from vulnclaw.config.profile import current_profile
+    from vulnclaw.config.settings import (
+        CONFIG_DIR,
+        KB_DIR,
+        SESSIONS_DIR,
+        TARGETS_DIR,
+        WEB_TASKS_FILE,
+    )
     from vulnclaw.platforms.attachments import attachment_dir, work_dir
+    from vulnclaw.run_context import resolve_runs_root
+    from vulnclaw.traffic.paths import evidence_root
 
     profile = current_profile()
     work_root = str(work_dir())
     attach = str(attachment_dir())
     playbooks = str(PLAYBOOKS_DIR)
+    runs_root = str(resolve_runs_root(ensure=False))
+    evidence_dir = str(evidence_root())
     warnings: list[str] = []
     if profile == "prod":
-        # Attachments and playbooks are split automatically; runs/evidence/
-        # sessions/targets still live under CONFIG_DIR, so a production process on
-        # the default config root shares them with the CTF profile.
         if os.path.normcase(attach) == os.path.normcase(os.path.join(work_root, "attachments")):
             warnings.append(
                 "attachments resolve to the CTF directory; set VULNCLAW_ATTACH_DIR "
@@ -46,8 +53,8 @@ def _resolve() -> dict[str, object]:
         default_config = Path.home() / ".vulnclaw"
         if Path(CONFIG_DIR).resolve() == default_config.resolve():
             warnings.append(
-                "config_root is the shared default; runs/, evidence/, sessions/ and "
-                "targets/ are shared with the CTF profile -- set VULNCLAW_CONFIG_DIR "
+                "config_root is the shared default; config.yaml and skills/ are "
+                "shared with the CTF profile -- set VULNCLAW_CONFIG_DIR "
                 "to a production-specific root"
             )
     return {
@@ -56,7 +63,12 @@ def _resolve() -> dict[str, object]:
         "work_root": work_root,
         "attachment_dir": attach,
         "playbook_dir": playbooks,
-        "runs_root": str(Path(CONFIG_DIR) / "runs"),
+        "runs_root": runs_root,
+        "sessions_dir": str(SESSIONS_DIR),
+        "targets_dir": str(TARGETS_DIR),
+        "kb_dir": str(KB_DIR),
+        "evidence_dir": evidence_dir,
+        "web_tasks_file": str(WEB_TASKS_FILE),
         "warnings": warnings,
     }
 
@@ -84,6 +96,11 @@ def main(argv: list[str] | None = None) -> int:
         print(f"attachment_dir : {info['attachment_dir']}")
         print(f"playbook_dir   : {info['playbook_dir']}")
         print(f"runs_root      : {info['runs_root']}")
+        print(f"sessions_dir   : {info['sessions_dir']}")
+        print(f"targets_dir    : {info['targets_dir']}")
+        print(f"kb_dir         : {info['kb_dir']}")
+        print(f"evidence_dir   : {info['evidence_dir']}")
+        print(f"web_tasks_file : {info['web_tasks_file']}")
         for warning in info["warnings"]:  # type: ignore[index]
             print(f"WARN           : {warning}")
 

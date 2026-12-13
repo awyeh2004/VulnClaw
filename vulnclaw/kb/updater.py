@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from typing import Any
+
 from vulnclaw.kb.store import KnowledgeStore
 
 
@@ -186,3 +188,159 @@ def seed_knowledge_base(store: KnowledgeStore) -> None:
         existing = store.get_entry("tools", tool["id"])
         if not existing:
             store.add_entry("tools", tool["id"], tool)
+
+
+def cve_entry_to_kb_dict(entry: Any) -> dict[str, Any]:
+    """Normalize a ``CVEEntry`` or KEV/advisory dict into a KB ``cve`` record."""
+    if isinstance(entry, dict):
+        cid = str(entry.get("cve_id") or entry.get("cveID") or entry.get("id") or "").strip().upper()
+        title = str(
+            entry.get("title")
+            or entry.get("vulnerabilityName")
+            or f"{entry.get('vendorProject', '')} {entry.get('product', '')}".strip()
+            or cid
+        )
+        desc = str(entry.get("description") or entry.get("shortDescription") or "").strip()
+        sev = str(entry.get("severity") or ("High" if entry.get("cveID") else "Unknown")).strip()
+        affected = str(
+            entry.get("affected")
+            or "; ".join(entry.get("affected_ranges") or [])
+            or f"{entry.get('vendorProject', '')} {entry.get('product', '')}".strip()
+        )
+        tags = list(entry.get("tags") or [])
+        for raw_tag in (
+            entry.get("vendorProject"),
+            entry.get("product"),
+            entry.get("severity_label"),
+            "kev" if entry.get("dateAdded") else "",
+        ):
+            t = str(raw_tag or "").strip().lower()
+            if t and t not in tags:
+                tags.append(t)
+        return {
+            "id": cid,
+            "title": title,
+            "description": desc,
+            "severity": sev,
+            "affected": affected,
+            "tags": tags,
+            "fixed_versions": list(entry.get("fixed_versions") or []),
+            "patch_urls": list(entry.get("patch_urls") or []),
+            "references": list(entry.get("references") or []),
+            "published": str(entry.get("published") or entry.get("dateAdded") or ""),
+            "source": str(entry.get("source") or ("KEV" if entry.get("dateAdded") else "Advisory")),
+        }
+
+    cid = str(getattr(entry, "cve_id", "") or "").strip().upper()
+    desc = str(getattr(entry, "description", "") or "").strip()
+    first_line = desc.splitlines()[0].strip() if desc else cid
+    affected_list = list(getattr(entry, "affected_ranges", []) or []) or list(getattr(entry, "cpe_matches", []) or [])
+    tags = []
+    for kw in (
+        getattr(entry, "severity_label", ""),
+        getattr(entry, "source", ""),
+        *list(getattr(entry, "weaknesses", []) or []),
+    ):
+        t = str(kw or "").strip().lower()
+        if t and t not in tags:
+            tags.append(t)
+    return {
+        "id": cid,
+        "title": first_line[:120] or cid,
+        "description": desc,
+        "severity": str(getattr(entry, "severity_label", "Unknown")),
+        "affected": "; ".join(affected_list[:6]),
+        "tags": tags,
+        "fixed_versions": list(getattr(entry, "fixed_versions", []) or []),
+        "patch_urls": list(getattr(entry, "patch_urls", []) or []),
+        "references": list(getattr(entry, "references", []) or []),
+        "published": str(getattr(entry, "published", "") or ""),
+        "source": str(getattr(entry, "source", "NVD")),
+    }
+
+
+def sync_recent_cves_to_kb(
+    store: KnowledgeStore,
+    entries: list[Any],
+    *,
+    dry_run: bool = False,
+) -> dict[str, int]:
+    """Upsert recent CVE / advisory records into ``store`` without overwriting curated steps."""
+    added = 0
+    updated = 0
+    skipped = 0
+
+    for item in entries:
+        rec = cve_entry_to_kb_dict(item)
+        cid = rec.get("id", "")
+        if not cid:
+            skipped += 1
+            continue
+        existing = store.get_entry("cve", cid)
+        if existing is None:
+            if not dry_run:
+                store.add_entry("cve", cid, rec)
+            added += 1
+            continue
+
+        merged = dict(existing)
+        changed = False
+        for list_field in ("fixed_versions", "patch_urls", "references", "tags"):
+            cur_vals = list(merged.get(list_field) or [])
+            new_vals = [v for v in (rec.get(list_field) or []) if v and v not in cur_vals]
+            if new_vals:
+                merged[list_field] = cur_vals + new_vals
+                changed = True
+        if not merged.get("affected") and rec.get("affected"):
+            merged["affected"] = rec["affected"]
+            changed = True
+        if changed:
+            if not dry_run:
+                store.add_entry("cve", cid, merged)
+            updated += 1
+        else:
+            skipped += 1
+
+    return {"added": added, "updated": updated, "skipped": skipped, "total": len(entries)}
+
+
+async def sync_recent_cves_async(
+    store: KnowledgeStore,
+    *,
+    packages: list[tuple[str, str]] | tuple[tuple[str, str], ...] = (),
+    include_kev: bool = True,
+    days: int = 30,
+    limit: int = 30,
+    dry_run: bool = False,
+    client: Any = None,
+) -> dict[str, int]:
+    """Fetch recent KEV + OSV/GHSA advisories and sync them into ``store``."""
+    from datetime import datetime, timedelta, timezone
+
+    from vulnclaw.intel.cve import search_advisories, search_ghsa
+    from vulnclaw.intel.exploit_intel import _fetch_kev
+
+    cutoff = (datetime.now(timezone.utc) - timedelta(days=max(1, days))).strftime("%Y-%m-%d")
+    collected: list[Any] = []
+
+    if include_kev:
+        kev_map, kev_ok = await _fetch_kev(client=client)
+        if kev_ok and kev_map:
+            recent_kev = [
+                row
+                for row in kev_map.values()
+                if isinstance(row, dict) and str(row.get("dateAdded", "") or "") >= cutoff
+            ]
+            recent_kev.sort(key=lambda r: str(r.get("dateAdded", "")), reverse=True)
+            collected.extend(recent_kev[:limit])
+
+    ghsa_recent = await search_ghsa(max_results=min(limit, 30), client=client)
+    collected.extend(
+        row for row in ghsa_recent if not row.published or row.published >= cutoff
+    )
+
+    for eco, pkg in packages:
+        pkg_entries = await search_advisories(pkg, ecosystem=eco, max_results=10, client=client)
+        collected.extend(pkg_entries)
+
+    return sync_recent_cves_to_kb(store, collected[: limit * 2], dry_run=dry_run)

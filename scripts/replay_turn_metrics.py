@@ -61,17 +61,25 @@ def replay_file(path: Path) -> dict:
     steps: dict[int, dict] = {}
     telemetry = False
     completed = False
+    max_prompt_tokens = 0
+    max_completion_tokens = 0
     for rec in _iter_events(path):
         kind = str(rec.get("kind", "") or "")
         if kind == "turn_metrics":
             telemetry = True
             step = int(rec.get("step", 0) or 0)
+            pt = int(rec.get("prompt_tokens", 0) or 0)
+            ct = int(rec.get("completion_tokens", 0) or 0)
+            max_prompt_tokens = max(max_prompt_tokens, pt)
+            max_completion_tokens = max(max_completion_tokens, ct)
             steps[step] = {
                 "chars": int(rec.get("chars", 0) or 0),
                 "printable_ratio": float(rec.get("printable_ratio", 0.0) or 0.0),
                 "nonempty_lines": int(rec.get("nonempty_lines", 0) or 0),
                 "tools": int(rec.get("tools_used", 0) or 0),
                 "new_evidence": int(rec.get("new_evidence", 0) or 0),
+                "prompt_tokens": pt,
+                "completion_tokens": ct,
                 "proxy": False,
             }
         elif kind == "agent_observation" and not telemetry:
@@ -100,6 +108,9 @@ def replay_file(path: Path) -> dict:
         "proxy": bool(ordered) and ordered[0]["proxy"],
         "completed": completed,
         "steps": ordered,
+        "prompt_tokens": max_prompt_tokens,
+        "completion_tokens": max_completion_tokens,
+        "total_tokens": max_prompt_tokens + max_completion_tokens,
         "ratio_series": ratios,
         "tools_series": tools,
         "ratio_monotone_up_streak": _longest_monotone(ratios, up=True),
