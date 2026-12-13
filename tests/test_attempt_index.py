@@ -20,8 +20,6 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
-import pytest
-
 from vulnclaw.attempt_index import (
     AttemptIndex,
     build_index,
@@ -166,7 +164,7 @@ def test_unknown_target_is_not_attempted(tmp_path):
 
 
 def test_broken_run_json_is_skipped_not_fatal(tmp_path):
-    good = _make_run(tmp_path, "run1", canonical="good.example.com", calls=2)
+    _make_run(tmp_path, "run1", canonical="good.example.com", calls=2)
     bad = tmp_path / "run2"
     bad.mkdir()
     (bad / "run.json").write_text("{not json", encoding="utf-8")

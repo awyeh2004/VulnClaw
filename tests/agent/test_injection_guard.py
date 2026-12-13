@@ -17,8 +17,6 @@ So the requirements are:
 
 from __future__ import annotations
 
-import pytest
-
 from vulnclaw.agent.injection_guard import describe, scan
 
 

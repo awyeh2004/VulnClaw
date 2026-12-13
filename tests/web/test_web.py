@@ -659,6 +659,93 @@ class TestWebServices:
         assert list(restored_manager._history[record.task_id])[-1].event == "task_completed"
 
     @pytest.mark.asyncio
+    async def test_web_task_manager_broadcasts_to_multiple_subscribers(self, monkeypatch, tmp_path):
+        import asyncio
+
+        import vulnclaw.web.task_manager as task_manager_mod
+        from vulnclaw.web.schemas import TaskCreateRequest
+
+        monkeypatch.setattr(task_manager_mod, "WEB_TASKS_FILE", tmp_path / "web-tasks.json")
+        manager = task_manager_mod.WebTaskManager()
+        record = manager.create_task(TaskCreateRequest(command="scan", target="https://example.com"))
+        manager.publish(record.task_id, "status", {"message": "booting"})
+
+        async def _consume(limit_event: str):
+            events = []
+            gen = manager.stream_events(record.task_id)
+            try:
+                async for item in gen:
+                    events.append((item.event, dict(item.payload)))
+                    if item.event == limit_event:
+                        break
+            finally:
+                await gen.aclose()
+            return events
+
+        consumer1 = asyncio.create_task(_consume("task_completed"))
+        consumer2 = asyncio.create_task(_consume("task_completed"))
+
+        for _ in range(20):
+            if len(manager._subscribers.get(record.task_id, ())) == 2:
+                break
+            await asyncio.sleep(0)
+
+        assert len(manager._subscribers.get(record.task_id, ())) == 2
+
+        manager.publish(record.task_id, "round_output", {"round": 1})
+        manager.publish(record.task_id, "task_completed", {"ok": True}, flush_immediately=True)
+
+        events1, events2 = await asyncio.wait_for(asyncio.gather(consumer1, consumer2), timeout=3.0)
+        assert events1 == events2
+        names = [name for name, _ in events1]
+        assert names.count("status") == 1
+        assert [pair for pair in events1 if pair[0] in {"status", "round_output", "task_completed"}] == [
+            ("status", {"message": "booting"}),
+            ("round_output", {"round": 1}),
+            ("task_completed", {"ok": True}),
+        ]
+        assert not manager._subscribers.get(record.task_id)
+        await manager.flush()
+
+    @pytest.mark.asyncio
+    async def test_web_task_manager_coalesces_async_writes_and_flushes(self, monkeypatch, tmp_path):
+        import vulnclaw.web.task_manager as task_manager_mod
+        from vulnclaw.web.schemas import TaskCreateRequest
+
+        storage = tmp_path / "web-tasks.json"
+        monkeypatch.setattr(task_manager_mod, "WEB_TASKS_FILE", storage)
+
+        writes: list[str] = []
+        orig_atomic_write = task_manager_mod.atomic_write_text
+
+        def _counting_write(path, content, **kwargs):
+            writes.append(str(path))
+            return orig_atomic_write(path, content, **kwargs)
+
+        monkeypatch.setattr(task_manager_mod, "atomic_write_text", _counting_write)
+
+        manager = task_manager_mod.WebTaskManager()
+        record = manager.create_task(TaskCreateRequest(command="scan", target="https://example.com"))
+        writes_after_create = len(writes)
+
+        for idx in range(15):
+            manager.publish(record.task_id, "status", {"step": idx})
+
+        assert len(writes) == writes_after_create
+
+        await manager.flush()
+        assert storage.exists()
+        assert 1 <= len(writes) <= writes_after_create + 2
+
+        restored = task_manager_mod.WebTaskManager()
+        steps = [
+            ev.payload["step"]
+            for ev in restored._history[record.task_id]
+            if ev.event == "status"
+        ]
+        assert steps == list(range(15))
+
+    @pytest.mark.asyncio
     async def test_web_task_service_restore_summary_flow(self, monkeypatch):
         import vulnclaw.web.services.task_service as task_service
         from vulnclaw.agent.context import SessionState
@@ -893,6 +980,62 @@ class TestWebServices:
 
         assert observed_lang.get("lang") == "en"
         assert current_lang() == "en"
+
+    @pytest.mark.asyncio
+    async def test_web_task_service_awaits_astop_all_on_cleanup(self, monkeypatch):
+        import vulnclaw.web.services.task_service as task_service
+        from vulnclaw.agent.context import SessionState
+        from vulnclaw.config.schema import VulnClawConfig
+        from vulnclaw.web.schemas import TaskCreateRequest
+        from vulnclaw.web.task_manager import WebTaskManager
+
+        config = VulnClawConfig()
+        monkeypatch.setattr(task_service, "load_config", lambda: config)
+
+        calls: list[str] = []
+
+        class DummyLifecycle:
+            def __init__(self, config):
+                self.config = config
+
+            def start_enabled_servers(self):
+                return 0
+
+            def stop_all(self):
+                calls.append("sync")
+
+            async def astop_all(self):
+                calls.append("async")
+
+        class DummyAgent:
+            def __init__(self, config, mcp_manager):
+                self.config = config
+                self.mcp_manager = mcp_manager
+                self.context = type(
+                    "Ctx", (), {"state": SessionState(target="https://example.com")}
+                )()
+                self.runtime = type("Runtime", (), {})()
+
+            @property
+            def session_state(self):
+                return self.context.state
+
+        monkeypatch.setattr(task_service, "MCPLifecycleManager", DummyLifecycle)
+        monkeypatch.setattr(task_service, "AgentCore", DummyAgent)
+
+        async def fake_run_agent_task(*, agent, command, target, runner=None, **kwargs):
+            return type("RunResult", (), {"restore_result": None, "summary": {}})()
+
+        import vulnclaw.task_service as shared_task_service
+
+        monkeypatch.setattr(shared_task_service, "run_agent_task", fake_run_agent_task)
+
+        manager = WebTaskManager()
+        request = TaskCreateRequest(command="recon", target="https://example.com")
+        record = manager.create_task(request)
+
+        await task_service._run_task(manager, record.task_id, request)
+        assert calls == ["async"]
 
     def test_web_config_service_updates_safety_fields(self, monkeypatch):
         import vulnclaw.web.services.config_service as config_service

@@ -7,8 +7,6 @@ import os
 import re
 from typing import Any, Callable, Optional
 
-logger = logging.getLogger(__name__)
-
 from vulnclaw.agent.anti_loop import (
     detect_attack_path,
     detect_phase_from_output,
@@ -54,10 +52,12 @@ from vulnclaw.agent.system_prompt import build_dynamic_system_prompt
 from vulnclaw.agent.tool_call_manager import safe_parse_tool_args
 from vulnclaw.config.schema import VulnClawConfig, resolve_engine
 from vulnclaw.config.settings import make_openai_client
-from vulnclaw.utils.gateway_proxy import is_gateway_url
 from vulnclaw.i18n import _
 from vulnclaw.kb.experience import ExperienceStore
 from vulnclaw.target_state.store import save_target_state
+from vulnclaw.utils.gateway_proxy import is_gateway_url
+
+logger = logging.getLogger(__name__)
 
 # Optional KB integration — gracefully degrade if KB data is unavailable
 try:

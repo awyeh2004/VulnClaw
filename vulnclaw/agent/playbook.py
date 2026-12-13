@@ -1570,7 +1570,7 @@ def save_playbook(
         # hash taken from the pre-collapse original would never match a hash any
         # future consumer recomputes from the stored line (round22, 2026-10-29).
         ref_single = _single_line(target_ref)
-        lines.append(f"identity_version: 1")
+        lines.append("identity_version: 1")
         lines.append(f"target_ref: {ref_single}")
         lines.append(f"target_hash: {_target_ref_hash(ref_single)}")
     lines += [

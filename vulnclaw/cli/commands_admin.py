@@ -24,10 +24,8 @@ from vulnclaw.target_state.store import (
     diff_target_state_snapshots,
     get_target_state_preview,
     list_target_snapshots,
-    load_target_state,
     rollback_target_state,
 )
-
 
 kb_app = typer.Typer(help="Security knowledge base commands")
 

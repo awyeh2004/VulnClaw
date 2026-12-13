@@ -554,6 +554,7 @@ class VulnClawTaskRuntime:
             _child_checkpoint_path(self.run_id, context.task_id)
         )
 
+        child.run_dir = str(getattr(parent, "run_dir", "") or "")
         child.active_role = definition.name
         context.session.messages = child.context.messages
 

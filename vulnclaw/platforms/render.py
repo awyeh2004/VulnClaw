@@ -153,8 +153,8 @@ def _render_running(info: EnvInfo) -> list[str]:
                 )
                 lines += [
                     f"   → Speak {scheme.upper()} (curl / requests / a browser). A bare",
-                    f"     socket gets no banner from a web server, which looks like a",
-                    f"     dead service.",
+                    "     socket gets no banner from a web server, which looks like a",
+                    "     dead service.",
                 ]
             else:
                 lines.append(

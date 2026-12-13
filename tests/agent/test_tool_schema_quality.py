@@ -8,7 +8,28 @@ surface from regressing on the defects we already fixed.
 
 from __future__ import annotations
 
+from types import SimpleNamespace
+
+import pytest
+
 from vulnclaw.agent.builtin_tools import build_openai_tools
+
+
+@pytest.fixture(autouse=True)
+def _ensure_platform_adapter_exposed(monkeypatch):
+    """Keep schema quality checks hermetic when host config has no platform creds."""
+    from vulnclaw.platforms import registry
+
+    original = registry.configured_adapters
+
+    def _configured_or_stub(config=None):
+        exposed = original(config)
+        if exposed:
+            return exposed
+        return {"ctf2": SimpleNamespace(name="ctf2", capabilities=frozenset())}
+
+    monkeypatch.setattr(registry, "configured_adapters", _configured_or_stub)
+
 
 #: Tools whose properties are intentionally all optional. Keeping this list
 #: explicit means a new tool cannot silently omit its required fields.

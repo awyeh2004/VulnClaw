@@ -1,4 +1,3 @@
-import pytest
 
 from vulnclaw.ctf_platform import session
 
@@ -19,7 +18,8 @@ class _FakeTok:
 
 # header.payload.signature with a decodable payload
 def _jwt(exp: int) -> str:
-    import base64, json
+    import base64
+    import json
 
     def b64(s: bytes) -> str:
         return base64.urlsafe_b64encode(s).rstrip(b"=").decode()

@@ -121,14 +121,12 @@ def test_bg_launch_hint_on_crack_goal():
 
 def test_real_detection_finds_tools():
     """Integration: actually probe the filesystem for installed tools."""
-    card = tr.build_tool_card("sqli 注入 attack")
-    # Was `assert "sqlmap" in card or card == ""` — the empty branch made a
-    # completely broken detector pass. Skip instead of accepting silence when the
-    # probe for this machine found nothing.
-    if not any(tr._detect(e) for e in tr._REGISTRY):
+    sqlmap_entry = next(e for e in tr._REGISTRY if e.get("name") == "sqlmap")
+    if not tr._detect(sqlmap_entry):
         import pytest
 
-        pytest.skip("no external tool bundles installed on this machine")
+        pytest.skip("sqlmap not installed on this machine")
+    card = tr.build_tool_card("sqli 注入 attack")
     assert "sqlmap" in card
 
 

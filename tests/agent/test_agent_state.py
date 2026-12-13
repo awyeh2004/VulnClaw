@@ -1,7 +1,6 @@
 from vulnclaw.agent.agent_state import AgentState, extract_flags, is_placeholder_flag
 
 
-
 def test_agent_state_records_raw_evidence_and_preview():
     state = AgentState(origin="http://t", goal="capture flag")
     raw = "A" * 5000 + "\nflag{stored_raw}\n" + "B" * 5000

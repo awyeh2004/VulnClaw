@@ -16,8 +16,6 @@ Two directions are tested, and both matter:
 
 from __future__ import annotations
 
-import pytest
-
 from vulnclaw.config.domain_models import VulnerabilityFinding
 from vulnclaw.report.triage import (
     RULES,

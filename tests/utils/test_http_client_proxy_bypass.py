@@ -16,7 +16,6 @@ simply unreachable, reported as down).
 
 from __future__ import annotations
 
-import httpx
 import pytest
 
 from vulnclaw.utils.http_client import (

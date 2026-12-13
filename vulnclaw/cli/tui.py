@@ -55,7 +55,6 @@ from vulnclaw.config.settings import (
 )
 from vulnclaw.i18n import _, init_i18n
 from vulnclaw.skills.dispatcher import SkillDispatcher
-from vulnclaw.utils.subprocess_text import combine_output, run_text
 from vulnclaw.skills.flag_skills import (
     apply_flag_skill_to_tui_state,
     complete_flag_skills,
@@ -66,6 +65,7 @@ from vulnclaw.skills.flag_skills import (
 )
 from vulnclaw.skills.loader import load_skill_by_name
 from vulnclaw.target_state.store import get_target_state_preview, list_target_snapshots
+from vulnclaw.utils.subprocess_text import combine_output, run_text
 
 logger = logging.getLogger(__name__)
 

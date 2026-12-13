@@ -1,4 +1,4 @@
-﻿"""URL utility functions — shared across infrastructure and domain layers.
+"""URL utility functions — shared across infrastructure and domain layers.
 
 修改者: Nyaecho
 修改时间: 2026-07-08
@@ -8,8 +8,6 @@
 """
 
 from __future__ import annotations
-
-from urllib.parse import urlparse
 
 
 def infer_port_from_url(url: str) -> int | None:

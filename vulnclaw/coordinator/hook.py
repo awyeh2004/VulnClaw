@@ -28,7 +28,6 @@ from typing import Any, Optional
 from urllib.parse import urlparse
 
 from vulnclaw.config.domain_models import StopReason
-
 from vulnclaw.coordinator.client import (
     CoordinatorClient,
     CoordinatorUnavailable,

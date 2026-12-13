@@ -418,7 +418,6 @@ def test_add_entry_failure_keeps_previous_entry_intact(tmp_path, monkeypatch):
     """Round-5 B1: add_entry is add-or-replace; a failed write must leave the
     previous good entry readable instead of a truncated JSON husk."""
     import vulnclaw.kb.store as store_mod
-
     from vulnclaw.kb.store import KnowledgeStore
 
     store = KnowledgeStore(store_dir=tmp_path)
@@ -486,9 +485,8 @@ class TestTheIndexSurvivesTheKbDirectoryMoving:
         assert "unresolved_files" not in store.get_stats()
 
     def test_rows_are_stored_relative_to_the_store(self, tmp_path):
-        from vulnclaw.kb.store import KnowledgeStore
 
-        store = self._populated(tmp_path)
+        self._populated(tmp_path)
         import json
 
         rows = json.loads((tmp_path / "index.json").read_text(encoding="utf-8"))
@@ -525,7 +523,7 @@ class TestTheIndexSurvivesTheKbDirectoryMoving:
 
         from vulnclaw.kb.store import KnowledgeStore
 
-        store = self._populated(tmp_path)
+        self._populated(tmp_path)
         index_path = tmp_path / "index.json"
         raw = json.loads(index_path.read_text(encoding="utf-8"))
         raw["cve"][0]["file"] = "cve/does-not-exist.json"

@@ -97,6 +97,7 @@ def test_lock_nudge_never_blocks_without_blackboard():
 
 def test_lock_gate_rejects_twice_then_allows():
     from types import SimpleNamespace as NS
+
     from vulnclaw.agent.solver import _completion_lock_gate
 
     bb = Blackboard()
@@ -113,8 +114,8 @@ def test_lock_gate_rejects_twice_then_allows():
 
 def test_pwn_local_first_reminder_fires_once():
     from types import SimpleNamespace as NS
+
     from vulnclaw.agent.solver import _pwn_local_first_reminder
-    import os
 
     real_file = __file__
     agent = _agent_with(Blackboard())
@@ -128,6 +129,7 @@ def test_pwn_local_first_reminder_fires_once():
 
 def test_pwn_local_first_reminder_silent_when_replay_used():
     from types import SimpleNamespace as NS
+
     from vulnclaw.agent.solver import _pwn_local_first_reminder
 
     agent = _agent_with(Blackboard())

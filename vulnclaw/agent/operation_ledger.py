@@ -33,7 +33,7 @@ import threading
 import time
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 from vulnclaw.utils.atomic_write import append_line_durable
 
@@ -66,7 +66,7 @@ class OperationLedger:
         self._ttl = max(1.0, float(ttl))
         #: key -> (args_hash, content, expires_at)
         self._entries: dict[tuple[str, str, str], tuple[str, str, float]] = {}
-        self._loaded_paths: set[str] = set()
+        self._loaded_paths: set[tuple[str, str]] = set()
         self._lock = threading.Lock()
 
     @staticmethod
@@ -96,9 +96,10 @@ class OperationLedger:
         if not path:
             return
         resolved = str(Path(path))
-        if resolved in self._loaded_paths:
+        load_key = (scope, resolved)
+        if load_key in self._loaded_paths:
             return
-        self._loaded_paths.add(resolved)
+        self._loaded_paths.add(load_key)
         try:
             with open(resolved, encoding="utf-8") as handle:
                 for line in handle:
@@ -205,11 +206,16 @@ def normalize_operation_id(value: Any) -> str:
 
 
 def operation_scope(agent: "AgentContext") -> str:
-    """Key the ledger by run so two runs in one process cannot collide."""
+    """Key the ledger by run (and subagent task id when present)."""
 
     session_state = getattr(agent, "session_state", None)
     run_id = str(getattr(session_state, "run_id", "") or "").strip()
-    return f"run:{run_id}" if run_id else f"agent:{id(agent)}"
+    task_id = str(getattr(session_state, "task_id", "") or "").strip()
+    if run_id:
+        if task_id and task_id != "main":
+            return f"run:{run_id}:{task_id}"
+        return f"run:{run_id}"
+    return f"agent:{id(agent)}"
 
 
 def operation_persist_path(agent: "AgentContext") -> str:

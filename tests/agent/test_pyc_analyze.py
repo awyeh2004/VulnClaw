@@ -7,14 +7,13 @@ so the suite stays green on any machine without the DASCTF attachments.
 """
 
 import os
-import struct
 
 import pytest
 
 from vulnclaw.agent.builtin_tools import (
+    _PYC_MAGICS,
     _detect_pyc_magic,
     _pyc_scan_consts,
-    _PYC_MAGICS,
     execute_pyc_analyze,
 )
 

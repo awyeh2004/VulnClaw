@@ -12,9 +12,7 @@ from __future__ import annotations
 from pathlib import Path
 
 from vulnclaw.agent.builtin_tools import resolve_evidence_store, resolve_traffic_store
-from vulnclaw.agent.context import SessionState, VulnerabilityFinding
-from vulnclaw.report.generator import generate_report
-from vulnclaw.traffic.evidence import EvidenceStore
+from vulnclaw.agent.context import VulnerabilityFinding
 from vulnclaw.traffic.models import CapturedExchange, CapturedRequest, CapturedResponse
 
 

@@ -24,7 +24,6 @@ from vulnclaw.config.settings import (
 )
 from vulnclaw.config.token_provider import has_llm_credentials
 
-
 config_app = typer.Typer(help="Manage configuration")
 
 

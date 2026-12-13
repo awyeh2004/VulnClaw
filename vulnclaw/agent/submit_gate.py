@@ -231,7 +231,7 @@ def submission_refusal(agent: Any, args: dict[str, Any]) -> Optional[str]:
             "闭括号没观察到就是还没解出：回去把尾段找出来，不要自己补 `}`。"
         )
     if not flag_body(flag).strip():
-        return "[submit-gate] 候选 flag 的 body 为空，**没有交出去**（没有消耗尝试）。" 
+        return "[submit-gate] 候选 flag 的 body 为空，**没有交出去**（没有消耗尝试）。"
 
     evidence = getattr(state, "evidence", None) or []
     verdict = assess(flag, evidence=evidence, goal_text=getattr(state, "goal", "") or "")

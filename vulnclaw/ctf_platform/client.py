@@ -24,7 +24,6 @@ Token sources, in order of precedence:
 from __future__ import annotations
 
 import asyncio
-import json
 import os
 from collections.abc import Mapping
 

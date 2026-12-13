@@ -245,8 +245,9 @@ class TestEgressSettings:
                 not hc.targets_need_direct(target),
             )
 
-    def test_explicit_proxy_is_used_for_private_targets(self):
+    def test_explicit_proxy_is_used_for_private_targets(self, monkeypatch):
         """The whole point: a private target is what the tunnel exists to reach."""
+        monkeypatch.setattr(importlib.util, "find_spec", lambda name, *a, **k: object())
         assert hc.egress_settings("http://10.1.2.3/", "socks5://127.0.0.1:1080") == (
             "socks5://127.0.0.1:1080",
             False,
@@ -261,12 +262,14 @@ class TestEgressSettings:
         "target",
         ["http://127.0.0.1:8080/", "http://localhost:8080/", "http://[::1]:8080/"],
     )
-    def test_loopback_targets_stay_direct(self, target):
+    def test_loopback_targets_stay_direct(self, target, monkeypatch):
         """Through a tunnel the far end reads 127.0.0.1 as *itself*."""
+        monkeypatch.setattr(importlib.util, "find_spec", lambda name, *a, **k: object())
         assert hc.egress_settings(target, "socks5://127.0.0.1:1080") == (None, False)
 
-    def test_mixed_set_is_proxied(self):
+    def test_mixed_set_is_proxied(self, monkeypatch):
         """A hostname that merely looks private is exactly what we want to proxy."""
+        monkeypatch.setattr(importlib.util, "find_spec", lambda name, *a, **k: object())
         assert hc.egress_settings(
             ["http://box.internal/", "http://10.1.2.3/"], "socks5://127.0.0.1:1080"
         ) == ("socks5://127.0.0.1:1080", False)
@@ -276,13 +279,14 @@ class TestEgressSettings:
         with pytest.raises(ValueError, match="unsupported proxy scheme"):
             hc.egress_settings("http://10.1.2.3/", "socks4://127.0.0.1:1080")
 
-    def test_socks5h_is_normalised_to_socks5(self):
+    def test_socks5h_is_normalised_to_socks5(self, monkeypatch):
         """httpcore 1.0.2 raises ``KeyError: b'socks5h'``; 1.0.9 accepts it.
 
         Both send ATYP=3 (measured), so rewriting is behaviour-preserving on new
         httpcore and the difference between working and a mystery traceback on
         old. The operator's curl habit must not cost them the tunnel.
         """
+        monkeypatch.setattr(importlib.util, "find_spec", lambda name, *a, **k: object())
         assert hc.normalise_proxy_url("socks5h://127.0.0.1:1080") == "socks5://127.0.0.1:1080"
         assert hc.normalise_proxy_url("SOCKS5H://127.0.0.1:1080") == "socks5://127.0.0.1:1080"
         assert hc.normalise_proxy_url("socks5://127.0.0.1:1080") == "socks5://127.0.0.1:1080"
@@ -333,8 +337,11 @@ class TestEgressSettings:
         )
 
     def test_factory_wires_the_decision_in(self):
-        with hc.http_client(targets="http://10.1.2.3/", proxy="socks5://127.0.0.1:1080") as c:
+        with hc.http_client(targets="http://10.1.2.3/", proxy="http://127.0.0.1:3128") as c:
             assert c.trust_env is False
+        if importlib.util.find_spec("socksio") is not None:
+            with hc.http_client(targets="http://10.1.2.3/", proxy="socks5://127.0.0.1:1080") as c:
+                assert c.trust_env is False
         with hc.http_client(targets="http://10.1.2.3/") as c:
             assert c.trust_env is False  # legacy private-target bypass
         with hc.http_client(targets="https://example.com/") as c:

@@ -12,11 +12,8 @@ script rather than a stub.
 
 from __future__ import annotations
 
-import importlib.util
 import sys
 from pathlib import Path
-
-import pytest
 
 from vulnclaw.cli import commands_run
 

@@ -19,7 +19,7 @@ import pytest
 
 from vulnclaw.platforms import base
 from vulnclaw.platforms.base import EnvEndpoint
-from vulnclaw.platforms.ctf2 import extract_endpoints, normalize_target_payload
+from vulnclaw.platforms.ctf2 import normalize_target_payload
 from vulnclaw.platforms.gcs import extract_endpoints as gcs_endpoints
 from vulnclaw.platforms.normalize import transport_from_url
 from vulnclaw.platforms.refs import ChallengeRef

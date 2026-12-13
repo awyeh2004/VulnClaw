@@ -119,8 +119,8 @@ class TestTheTaskTableIsBounded:
         tasks -- it has to flip the status between phases.
         """
         import vulnclaw.agent.builtin_tools as bt
-        from vulnclaw.agent.exec_gate import get_execution_gate, reset_execution_gate
         from tests.agent.test_builtin_tools import AutoApproveChannel
+        from vulnclaw.agent.exec_gate import get_execution_gate, reset_execution_gate
 
         reset_execution_gate()
         get_execution_gate().install_channel(AutoApproveChannel())
@@ -213,6 +213,6 @@ class TestTheTaskTableIsBounded:
 
     async def test_a_finished_row_keeps_its_output_until_it_is_evicted(self, monkeypatch):
         box = {"status": {"status": "finished", "output": "found-pass-123"}}
-        bt = self._install(monkeypatch, box)
+        self._install(monkeypatch, box)
         ids = await self._launch(1)
         assert "found-pass-123" in execute_bg_result(MockAgent(), {"task_id": ids[0]})

@@ -244,3 +244,16 @@ def test_from_env_reads_the_three_variables(monkeypatch, tmp_path):
     assert client.token == "tok"
     assert client.owner == "carol@pc3"
     client.close()
+
+
+def test_challenge_lookup_encodes_reserved_key_characters(board_url, tmp_path):
+    client = CoordinatorClient(board_url, TOKEN, owner="alice@pc1", spool_dir=tmp_path)
+    try:
+        key = "http://10.0.0.1:8080/challs/1?q=1#frag"
+        client.register_challenge(key, name="URL Target")
+        detail = client.challenge(key)
+        assert detail["challenge"]["key"] == key
+        assert detail["challenge"]["name"] == "URL Target"
+    finally:
+        client.close()
+

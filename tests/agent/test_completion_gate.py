@@ -6,7 +6,6 @@ to contain a substring that parses as an unknown evidence id (e.g.
 are NOT grounded in evidence.
 """
 
-import re
 
 from vulnclaw.agent.agent_state import AgentState
 from vulnclaw.agent.solver import _completion_gate, _implicit_flag_completion

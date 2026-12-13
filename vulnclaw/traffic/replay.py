@@ -10,8 +10,6 @@ from __future__ import annotations
 
 from typing import Any
 
-import httpx
-
 from vulnclaw.traffic.models import (
     SOURCE_MANUAL_REPLAY,
     CapturedExchange,

@@ -4,73 +4,61 @@ from __future__ import annotations
 
 import ast
 import asyncio
-import base64
-import hashlib
 import json
 import logging
 import os
 import posixpath
 import re
-import shlex
-import shutil
-import socket
-import subprocess
-import sys
-import tempfile
+import shutil  # noqa: F401 — facade patched by tests
+import subprocess  # noqa: F401 — facade patched by tests
+import tempfile  # noqa: F401 — facade for tools/*.py
+import threading as _threading
 import time
-import xml.etree.ElementTree as ET
-from pathlib import Path
 from typing import TYPE_CHECKING, Any
+from urllib.parse import urlparse
 
-if TYPE_CHECKING:
-    from vulnclaw.agent.agent_context import AgentContext
-
-from urllib.parse import quote, urljoin, urlparse
-
-logger = logging.getLogger(__name__)
-
-import httpx
+import httpx  # noqa: F401 — facade patched by tests
 
 from vulnclaw.agent.agent_state import clip_text, one_line
 from vulnclaw.agent.constraint_policy import validate_tool_action
-from vulnclaw.agent.network_scan import (
-    attach_network_scan_to_session,
-    build_nmap_command,
-    build_nmap_plan,
-    deescalate_nmap_argv,
-    nmap_failure_needs_deescalation,
-    nmap_has_raw_socket_access,
-    parse_nmap_xml_structured,
-    summarize_network_scan,
-    target_is_private_literal,
-    without_privileged_nmap_args,
-)
 from vulnclaw.agent.roles import role_tool_violation, tool_allowed_for_role
 from vulnclaw.agent.solver import _looks_like_hardening, _looks_like_quiz
-from vulnclaw.agent.tool_result_overrides import set_raw_tool_output_override
 from vulnclaw.agent.tool_schemas import append_builtin_tool_schemas
-from vulnclaw.utils.http_client import (
-    async_http_client as make_async_http_client,
-    bypass_proxy_for,
-    http_client as make_http_client,
-    is_local_target,
-    resolve_egress_proxy,
-)
-from vulnclaw.utils.subprocess_text import combine_output, run_text
-from vulnclaw.config.source_render import (
-    render_highlighted_source_block,
-    strip_highlighted_source,
-)
+from vulnclaw.config.source_render import strip_highlighted_source
 
 # 修改者: Nyaecho
 # 修改时间: 2026-07-08
 # 修改原因: 消除 V1 违规 — infer_port_from_url 已移至 config/url_utils.py，
 #          此处重新导出以保持向后兼容。
 from vulnclaw.config.url_utils import host_in_scope, infer_port_from_url  # noqa: F401 — re-export
+from vulnclaw.ctf_platform import (
+    CTF_TOOL_NAMES,
+    ctf2_tool_schemas,
+    ctf2_tools_enabled,
+    dispatch_ctf2_tool,
+)
+from vulnclaw.gcs_platform import (
+    GCS_TOOL_NAMES,
+    dispatch_gcs_tool,
+    gcs_tool_schemas,
+    gcs_tools_enabled,
+)
 from vulnclaw.intel.tools import (
     INTEL_TOOL_NAMES,
     dispatch_intel_tool,
     intel_tool_schemas,
+)
+from vulnclaw.platforms.tools import (
+    CORE_TOOL_NAMES as _PLATFORM_CORE_TOOL_NAMES,
+)
+from vulnclaw.platforms.tools import (
+    PLATFORM_TOOL_NAMES as _PLATFORM_TOOL_NAMES,
+)
+from vulnclaw.platforms.tools import (
+    _flag_submission_enabled,
+    _submission_disabled_message,
+    dispatch_platform_tool,
+    platform_tool_schemas,
 )
 from vulnclaw.traffic.tools import (
     TRAFFIC_BIND_TOOL_NAMES,
@@ -79,26 +67,13 @@ from vulnclaw.traffic.tools import (
     traffic_bind_evidence_text,
     traffic_tool_schemas,
 )
-from vulnclaw.ctf_platform import (
-    CTF_TOOL_NAMES,
-    ctf2_tool_schemas,
-    ctf2_tools_enabled,
-    dispatch_ctf2_tool,
-)
-from vulnclaw.platforms.tools import (
-    CORE_TOOL_NAMES as _PLATFORM_CORE_TOOL_NAMES,
-    PLATFORM_TOOL_NAMES as _PLATFORM_TOOL_NAMES,
-    _flag_submission_enabled,
-    _submission_disabled_message,
-    dispatch_platform_tool,
-    platform_tool_schemas,
-)
-from vulnclaw.gcs_platform import (
-    GCS_TOOL_NAMES,
-    dispatch_gcs_tool,
-    gcs_tool_schemas,
-    gcs_tools_enabled,
-)
+from vulnclaw.utils.http_client import http_client as make_http_client  # noqa: F401 — facade for tools/*.py
+from vulnclaw.utils.http_client import resolve_egress_proxy
+
+if TYPE_CHECKING:
+    from vulnclaw.agent.agent_context import AgentContext
+
+logger = logging.getLogger(__name__)
 
 # 本地化工具名（新增）
 _OCR_TOOL_NAMES = {"ocr"}
@@ -968,7 +943,7 @@ def _profile_blocks_submission() -> bool:
         return True
 
 
-from vulnclaw.agent.tools._shared import _runtime_config  # noqa: F401 — re-export
+from vulnclaw.agent.tools._shared import _runtime_config  # noqa: E402, F401 — re-export
 
 
 def _mcp_registry_owns(agent: Any, tool_name: str) -> bool:
@@ -2719,8 +2694,6 @@ async def execute_vault_tool(agent: AgentContext, tool_name: str, args: dict[str
 
 _BG_TOOL_NAMES = {"bg_launch", "bg_result"}
 
-import threading as _threading
-
 _bg_tasks: dict[str, dict] = {}
 _bg_lock = _threading.Lock()
 _bg_seq = 0
@@ -3096,7 +3069,7 @@ def execute_bg_result(agent: AgentContext, args: dict[str, Any]) -> str:
             "before treating it as a fact."
         )
     elif status == "timeout":
-        lines.append(f"  timed out after the configured limit")
+        lines.append("  timed out after the configured limit")
     else:
         lines.append(f"  error: {snapshot.get('error', 'unknown')}")
     return "\n".join(lines)
@@ -3112,39 +3085,11 @@ _OCR_READER_CACHE: dict[Any, Any] = {}
 _OCR_READER_LOCK = _threading.Lock()
 
 # ── 拆出的工具族（tools/ 子包）—— 以下名字原样 re-export，保持旧 import 路径 ──
-from vulnclaw.agent.tools.subprocess_util import run_subprocess_capture  # noqa: F401 — re-export
-from vulnclaw.agent.tools.pyc import (  # noqa: F401 — re-export
-    _PYC_MAGICS,
-    _PYC_TOOL_NAMES,
-    _detect_pyc_magic,
-    _pyc_decompile_via_decompyle3,
-    _pyc_disasm_via_xdis,
-    _pyc_marshal_ok,
-    _pyc_scan_consts,
-    execute_pyc_analyze,
-)
-from vulnclaw.agent.tools.pdf import (  # noqa: F401 — re-export
-    _PDF_TOOL_NAMES,
-    execute_pdf_analyze,
-    extract_pdf_text,
-)
-from vulnclaw.agent.tools.ocr import (  # noqa: F401 — re-export
-    _ocr_via_vision_llm,
-    _ocr_with_cached_reader,
-    execute_ocr,
-)
-from vulnclaw.agent.tools.brute_force import (  # noqa: F401 — re-export
+from vulnclaw.agent.tools.brute_force import (  # noqa: E402, F401 — re-export
     _sync_cookies_to_shared_jar,
     execute_brute_force,
 )
-from vulnclaw.agent.tools.nmap import (  # noqa: F401 — re-export
-    _run_nmap_argv,
-    execute_nmap,
-    is_reserved_ip,
-    parse_nmap_xml,
-    validate_scan_target,
-)
-from vulnclaw.agent.tools.http_probe import (  # noqa: F401 — re-export
+from vulnclaw.agent.tools.http_probe import (  # noqa: E402, F401 — re-export
     _HTTP_PROBE_ALLOWED_METHODS,
     _HTTP_PROBE_DEFAULT_BODY_CHARS_LIMIT,
     _HTTP_PROBE_DEFAULT_TIMEOUT,
@@ -3168,7 +3113,34 @@ from vulnclaw.agent.tools.http_probe import (  # noqa: F401 — re-export
     _string_dict,
     execute_http_probe_batch,
 )
-from vulnclaw.agent.tools.python_exec import (  # noqa: F401 — re-export
+from vulnclaw.agent.tools.nmap import (  # noqa: E402, F401 — re-export
+    _run_nmap_argv,
+    execute_nmap,
+    is_reserved_ip,
+    parse_nmap_xml,
+    validate_scan_target,
+)
+from vulnclaw.agent.tools.ocr import (  # noqa: E402, F401 — re-export
+    _ocr_via_vision_llm,
+    _ocr_with_cached_reader,
+    execute_ocr,
+)
+from vulnclaw.agent.tools.pdf import (  # noqa: E402, F401 — re-export
+    _PDF_TOOL_NAMES,
+    execute_pdf_analyze,
+    extract_pdf_text,
+)
+from vulnclaw.agent.tools.pyc import (  # noqa: E402, F401 — re-export
+    _PYC_MAGICS,
+    _PYC_TOOL_NAMES,
+    _detect_pyc_magic,
+    _pyc_decompile_via_decompyle3,
+    _pyc_disasm_via_xdis,
+    _pyc_marshal_ok,
+    _pyc_scan_consts,
+    execute_pyc_analyze,
+)
+from vulnclaw.agent.tools.python_exec import (  # noqa: E402, F401 — re-export
     _HTTP_CALL_NAMES,
     _call_full_name,
     _extract_request_urls,
@@ -3177,10 +3149,23 @@ from vulnclaw.agent.tools.python_exec import (  # noqa: F401 — re-export
     _write_python_audit,
     execute_python,
 )
-from vulnclaw.agent.tools.shell_exec import (  # noqa: F401 — re-export
-    PAYLOAD_SCRIPT_SUBDIR,
+from vulnclaw.agent.tools.runtime_diff import (  # noqa: E402, F401 — re-export
+    _PHP_SERIALIZE_LENGTH_TOKEN_RE,
+    _PHP_SERIALIZE_STRING_TOKEN_RE,
+    _b64_php_string,
+    _build_php_runtime_diff_script,
+    _detect_target_runtime,
+    _execute_php_serialize_diff_probe,
+    _execute_regex_diff_probe,
+    _parse_python_regex,
+    _runtime_diff_candidates,
+    _strip_php_open_close_tags,
+    execute_runtime_diff_probe,
+)
+from vulnclaw.agent.tools.shell_exec import (  # noqa: E402, F401 — re-export
     _EXEC_ENV_BLOCKED_EXACT,
     _EXEC_ENV_BLOCKED_PREFIXES,
+    PAYLOAD_SCRIPT_SUBDIR,
     _close_windows_job,
     _create_windows_kill_job,
     _default_workdir,
@@ -3196,16 +3181,4 @@ from vulnclaw.agent.tools.shell_exec import (  # noqa: F401 — re-export
     execute_shell_command,
     sanitized_exec_env,
 )
-from vulnclaw.agent.tools.runtime_diff import (  # noqa: F401 — re-export
-    _PHP_SERIALIZE_LENGTH_TOKEN_RE,
-    _PHP_SERIALIZE_STRING_TOKEN_RE,
-    _b64_php_string,
-    _build_php_runtime_diff_script,
-    _detect_target_runtime,
-    _execute_php_serialize_diff_probe,
-    _execute_regex_diff_probe,
-    _parse_python_regex,
-    _runtime_diff_candidates,
-    _strip_php_open_close_tags,
-    execute_runtime_diff_probe,
-)
+from vulnclaw.agent.tools.subprocess_util import run_subprocess_capture  # noqa: E402, F401 — re-export

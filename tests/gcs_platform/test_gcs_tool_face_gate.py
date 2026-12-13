@@ -13,8 +13,6 @@ honest.
 
 from __future__ import annotations
 
-import pytest
-
 from vulnclaw.gcs_platform import tools as gcs_tools
 from vulnclaw.gcs_platform.tools import GCS_TOOL_NAMES
 

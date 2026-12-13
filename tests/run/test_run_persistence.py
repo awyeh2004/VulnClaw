@@ -477,7 +477,7 @@ def test_resume_from_the_other_profile_is_refused(tmp_path, monkeypatch):
     from vulnclaw.run_context import RunProfileMismatchError
 
     monkeypatch.setenv("VULNCLAW_PROFILE", "ctf")
-    ctx = create_run_context(
+    create_run_context(
         command="run",
         targets=[parse_target("https://example.com")],
         runs_dir=tmp_path / "runs",

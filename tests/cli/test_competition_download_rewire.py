@@ -13,7 +13,6 @@ from __future__ import annotations
 from types import SimpleNamespace
 
 import httpx
-import pytest
 
 from vulnclaw.cli import main
 from vulnclaw.platforms import attachments as att

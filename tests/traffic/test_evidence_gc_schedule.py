@@ -13,11 +13,11 @@ import os
 from pathlib import Path
 
 import vulnclaw
+from tests.traffic.test_evidence_store import _exchange
 from vulnclaw.traffic.evidence import EvidenceStore
 from vulnclaw.traffic.maintenance import collect_run_evidence, plan_run_evidence_gc
 from vulnclaw.traffic.paths import evidence_dir, resolve_evidence_store
 from vulnclaw.traffic.store import TrafficStore
-from tests.traffic.test_evidence_store import _exchange
 
 
 def _stores(run_dir: Path) -> tuple[TrafficStore, EvidenceStore]:

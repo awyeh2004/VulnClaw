@@ -54,9 +54,10 @@ _configure_windows_console()
 import typer
 from rich.panel import Panel
 
-from vulnclaw import __version__
-from vulnclaw import headless  # noqa: F401 — re-export / attribute anchor (tests read cli.main.headless.EXIT_*)
-from vulnclaw.cli import experience_ops
+from vulnclaw import (
+    __version__,
+    headless,  # noqa: F401 — re-export / attribute anchor (tests read cli.main.headless.EXIT_*)
+)
 
 # === Stream Output Renderer ===
 # 修改者: Nyaecho
@@ -71,42 +72,13 @@ from vulnclaw.cli._helpers import (  # noqa: F401 — _generate_report_for_targe
     err_console,
 )
 from vulnclaw.cli.manual import available_topics, render_manual
-from vulnclaw.config.settings import (  # noqa: F401 — RUNS_DIR kept as re-export/monkeypatch anchor
-    RUNS_DIR,
-    apply_provider_preset,
-    list_providers,
-    load_config,
-    save_config,
-    set_config_value,
-)
-from vulnclaw.config.token_provider import has_llm_credentials
-from vulnclaw.utils.subprocess_text import run_text
-
-# 以下四个名字被 ctf2/gcs 命令使用，但测试对 cli.main.<name> 打补丁
-# （test_platform_command_handoff / test_predownload_attachments），而命令体在
-# cli/commands_platform.py 里经 _from_main 于调用时解析——故保留在 main 命名空间。
-from vulnclaw.ctf_platform.client import is_configured as ctf2_is_configured  # noqa: F401
-from vulnclaw.ctf_platform.client import read_challenge as ctf2_read_challenge  # noqa: F401
-from vulnclaw.gcs_platform.client import is_configured as gcs_is_configured  # noqa: F401
-from vulnclaw.gcs_platform.client import exercise as gcs_exercise  # noqa: F401
-from vulnclaw.i18n import _
-from vulnclaw.target_state.store import (  # noqa: F401 — apply_target_state_to_agent kept as re-export/monkeypatch anchor
-    apply_target_state_to_agent,
-    clear_target_state,
-    diff_target_state_snapshots,
-    get_target_state_preview,
-    list_target_snapshots,
-    load_target_state,
-    rollback_target_state,
-)
-
 
 # ── 拆出的 REPL / 目标识别族（cli/repl.py）—— 以下名字原样 re-export ──────────
 from vulnclaw.cli.repl import (  # noqa: F401 — re-export
-    _EDIT_FLAGS,
     _CTF2_CHALLENGE_RE,
     _CTF2_PRACTICE_RE,
     _CTF2_UUID,
+    _EDIT_FLAGS,
     _apply_local_path_constraints,
     _auto_save_recon_report,
     _ctf2_task_ref,
@@ -146,6 +118,34 @@ from vulnclaw.cli.repl import (  # noqa: F401 — re-export
     _target_after_agent_result,
     _validate_headless_choices,
 )
+from vulnclaw.config.settings import (  # noqa: F401 — RUNS_DIR kept as re-export/monkeypatch anchor
+    RUNS_DIR,
+    apply_provider_preset,
+    list_providers,
+    load_config,
+    save_config,
+    set_config_value,
+)
+from vulnclaw.config.token_provider import has_llm_credentials
+
+# 以下四个名字被 ctf2/gcs 命令使用，但测试对 cli.main.<name> 打补丁
+# （test_platform_command_handoff / test_predownload_attachments），而命令体在
+# cli/commands_platform.py 里经 _from_main 于调用时解析——故保留在 main 命名空间。
+from vulnclaw.ctf_platform.client import is_configured as ctf2_is_configured  # noqa: F401
+from vulnclaw.ctf_platform.client import read_challenge as ctf2_read_challenge  # noqa: F401
+from vulnclaw.gcs_platform.client import exercise as gcs_exercise  # noqa: F401
+from vulnclaw.gcs_platform.client import is_configured as gcs_is_configured  # noqa: F401
+from vulnclaw.i18n import _
+from vulnclaw.target_state.store import (  # noqa: F401 — apply_target_state_to_agent kept as re-export/monkeypatch anchor
+    apply_target_state_to_agent,
+    clear_target_state,
+    diff_target_state_snapshots,
+    get_target_state_preview,
+    list_target_snapshots,
+    load_target_state,
+    rollback_target_state,
+)
+from vulnclaw.utils.subprocess_text import run_text
 
 # 鈹€鈹€ Sub-commands 鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€
 
@@ -440,7 +440,6 @@ def doctor() -> None:
     # Check Node.js
     node_path = shutil.which("node")
     if node_path:
-        import subprocess
 
         try:
             # Pinned codec: without it the inherited locale decodes the child's
@@ -532,11 +531,11 @@ from vulnclaw.cli.commands_admin import (  # noqa: F401 — re-export
     _emit_op_result,
     _parse_kv_options,
     experience_app,
+    experience_approve,
     experience_edit,
     experience_list,
-    experience_show,
-    experience_approve,
     experience_reject,
+    experience_show,
     feedback,
     kb_app,
     kb_status,

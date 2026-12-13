@@ -237,8 +237,8 @@ class TestWebTargetIsNotCalledPlainRawTcp:
         really does come out `tcp` (nc_ssl is null) and that the renderer still
         names the service from the scheme.
         """
-        from vulnclaw.platforms.ctf2 import normalize_target_payload
         from tests.platforms.ctf2_payloads import WEB_RUNNING_PAYLOAD, WEB_TARGET_URL
+        from vulnclaw.platforms.ctf2 import normalize_target_payload
 
         info = normalize_target_payload(WEB_RUNNING_PAYLOAD, REF)
         assert info.state == base.STATE_RUNNING

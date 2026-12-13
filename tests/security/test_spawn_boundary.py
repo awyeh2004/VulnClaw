@@ -69,7 +69,6 @@ class TestMechanicalBoundary:
     def test_model_reachable_sites_are_explicitly_allowlisted(self):
         """Every current spawn site needs its own reviewed baseline entry."""
         from scripts.verify_execution_boundary import (
-            ALLOWED_SPAWN_SITES,
             _partition_sites,
             scan_tree,
         )
@@ -259,9 +258,9 @@ class TestFunnelAndStaleGuards:
     """Round-5 C1/C2: run_text is scannable, dead allowlist budget fails CI."""
 
     def test_run_text_calls_are_scanned_as_spawn_sites(self):
-        from scripts.verify_execution_boundary import _call_target
-
         import ast
+
+        from scripts.verify_execution_boundary import _call_target
 
         call = ast.parse("run_text(['ls'], timeout=5)").body[0].value
         assert _call_target(call) == "run_text"

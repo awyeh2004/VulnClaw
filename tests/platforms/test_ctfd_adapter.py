@@ -30,8 +30,8 @@ from vulnclaw.platforms import base
 from vulnclaw.platforms.ctfd import (
     CTFdAdapter,
     CTFdError,
-    build_adapter,
     _basename,
+    build_adapter,
 )
 from vulnclaw.platforms.refs import RefError
 

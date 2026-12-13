@@ -33,6 +33,7 @@ from pydantic import BaseModel, Field, field_validator, model_validator
 
 from vulnclaw.config.settings import KB_DIR
 from vulnclaw.kb.store import KnowledgeStore
+
 # One lock implementation for the whole repo (round5 residual item): see
 # `vulnclaw.utils.atomic_write.file_lock` for the ordering invariant this store relies on
 # (its own lock first, then the KB index lock inside `_write_lesson`).

@@ -18,8 +18,8 @@ import pytest
 import vulnclaw.agent.llm_client as mod
 from vulnclaw.agent.llm_client import (
     _ChunkWatchdog,
-    _StreamStalled,
     _stream_timeouts,
+    _StreamStalled,
 )
 
 
@@ -77,7 +77,6 @@ class TestNonstreamToolEventPassthrough:
 
         monkeypatch.setattr(mod, "_call_with_persistent_retries", fake_retries)
 
-        tool_call_obj = SimpleNamespace(function=SimpleNamespace(name="platform_submit", arguments="{}"))
         async def fake_handle(agent, message):
             return [{"tool_call": None, "content": "[platform] flag ACCEPTED"}], []
 

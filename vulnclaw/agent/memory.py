@@ -11,6 +11,7 @@ from typing import Any, Callable, Optional
 from uuid import uuid4
 
 from vulnclaw.config.settings import KB_DIR
+
 # One lock implementation for the whole repo (round5 residual item): this module used to
 # carry its own copy, which had drifted from `kb/store.py`'s on the lock file's permissions.
 from vulnclaw.utils.atomic_write import file_lock as _file_lock

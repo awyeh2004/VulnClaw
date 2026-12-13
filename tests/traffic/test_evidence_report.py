@@ -10,9 +10,9 @@ from __future__ import annotations
 
 import json
 import shutil
+from pathlib import Path
 
 import pytest
-from pathlib import Path
 
 from vulnclaw.agent.context import EvidenceRef, SessionState, VulnerabilityFinding
 from vulnclaw.config.domain_models import evidence_binding_signature
@@ -379,9 +379,9 @@ def test_a_sibling_run_never_sees_another_runs_captures(tmp_path):
 
     # Each report proves its own run's finding from its own store.
     assert f"GET {info_a['proof_path']} HTTP/1.1" in text_a
-    assert f"run-a" in text_a
+    assert "run-a" in text_a
     assert f"GET {info_b['proof_path']} HTTP/1.1" in text_b
-    assert f"run-b" in text_b
+    assert "run-b" in text_b
 
     # Nothing unique to run A may surface in run B -- not its host, its request
     # line, its body marker, nor any of its durable snapshot handles.

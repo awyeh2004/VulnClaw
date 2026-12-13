@@ -4,7 +4,6 @@ from __future__ import annotations
 
 from typing import Any
 
-
 # ── subprocess 封装（避免重复代码）────────────────────────────────────────────────────
 
 def run_subprocess_capture(
@@ -16,7 +15,7 @@ def run_subprocess_capture(
     errors: str = "ignore",
 ) -> dict[str, Any]:
     """安全的 subprocess 调用，统一返回格式。
-    
+
     Returns:
         {
             "success": bool,
@@ -27,7 +26,7 @@ def run_subprocess_capture(
         }
     """
     import subprocess
-    
+
     try:
         proc = subprocess.run(
             cmd,

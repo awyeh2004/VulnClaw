@@ -152,3 +152,55 @@ async def test_no_board_configured_means_the_wrapper_is_transparent(monkeypatch)
 
     assert result.completed is False
     assert result.steps == 2
+
+
+@pytest.mark.asyncio
+async def test_blocking_coordinator_calls_do_not_stall_event_loop(monkeypatch):
+    import asyncio
+    import time
+
+    agent = _Agent()
+    ticks = 0
+    stop_ticker = asyncio.Event()
+
+    class _SlowClaim(_LiveClaim):
+        def finish(self, **kwargs) -> None:
+            time.sleep(0.08)
+            super().finish(**kwargs)
+
+        def close(self) -> None:
+            time.sleep(0.08)
+            super().close()
+
+    def slow_claim(*args, **kwargs):
+        time.sleep(0.08)
+        return _SlowClaim()
+
+    async def ticker():
+        nonlocal ticks
+        while not stop_ticker.is_set():
+            ticks += 1
+            await asyncio.sleep(0.01)
+
+    async def fake_impl(*args, **kwargs):
+        return SolveResult(
+            completed=True,
+            reason="ok",
+            steps=1,
+            evidence=1,
+            agent_state=SimpleNamespace(stop_reason="completed"),
+        )
+
+    monkeypatch.setattr("vulnclaw.agent.solver.maybe_claim", slow_claim)
+    monkeypatch.setattr("vulnclaw.agent.solver._solve_impl", fake_impl)
+
+    ticker_task = asyncio.create_task(ticker())
+    try:
+        result = await solve(agent, origin="http://coord-nonblock", goal="find vuln", max_steps=3)
+    finally:
+        stop_ticker.set()
+        await ticker_task
+
+    assert result.completed is True
+    assert ticks >= 5
+

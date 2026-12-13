@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import json
 import sqlite3
+import threading
 import uuid
 from contextlib import contextmanager
 from pathlib import Path
@@ -27,7 +28,6 @@ from vulnclaw.coordinator.models import (
     STATE_CLAIMED,
     STATE_NEAR_MISS,
     STATE_PARKED,
-    STATE_PROBING,
     STATE_SOLVED,
     STATE_UNCLAIMED,
     Challenge,
@@ -108,6 +108,7 @@ class CoordinatorStore:
         self.path = Path(path)
         self.path.parent.mkdir(parents=True, exist_ok=True)
         self._now = now
+        self._lock = threading.RLock()
         self._init()
 
     # ── plumbing ───────────────────────────────────────────────────────────
@@ -160,28 +161,29 @@ class CoordinatorStore:
         """Register or refresh a challenge. Existing state is never overwritten."""
         if not key:
             raise CoordinatorError("challenge key must not be empty")
-        now = self.now()
-        with self._conn() as conn:
-            row = conn.execute("SELECT * FROM challenges WHERE key = ?", (key,)).fetchone()
-            if row is None:
-                conn.execute(
-                    "INSERT INTO challenges (key,name,platform,platform_id,category,points,state,note,updated_at)"
-                    " VALUES (?,?,?,?,?,?,?,?,?)",
-                    (key, name, platform, platform_id, category, points, STATE_UNCLAIMED, note, now),
-                )
-            else:
-                conn.execute(
-                    "UPDATE challenges SET name=COALESCE(NULLIF(?,''),name),"
-                    " platform=COALESCE(NULLIF(?,''),platform),"
-                    " platform_id=COALESCE(NULLIF(?,''),platform_id),"
-                    " category=COALESCE(NULLIF(?,''),category),"
-                    " points=COALESCE(NULLIF(?,''),points),"
-                    " note=COALESCE(NULLIF(?,''),note), updated_at=? WHERE key=?",
-                    (name, platform, platform_id, category, points, note, now, key),
-                )
-        challenge = self.get(key)
-        assert challenge is not None
-        return challenge
+        with self._lock:
+            now = self.now()
+            with self._conn() as conn:
+                row = conn.execute("SELECT * FROM challenges WHERE key = ?", (key,)).fetchone()
+                if row is None:
+                    conn.execute(
+                        "INSERT INTO challenges (key,name,platform,platform_id,category,points,state,note,updated_at)"
+                        " VALUES (?,?,?,?,?,?,?,?,?)",
+                        (key, name, platform, platform_id, category, points, STATE_UNCLAIMED, note, now),
+                    )
+                else:
+                    conn.execute(
+                        "UPDATE challenges SET name=COALESCE(NULLIF(?,''),name),"
+                        " platform=COALESCE(NULLIF(?,''),platform),"
+                        " platform_id=COALESCE(NULLIF(?,''),platform_id),"
+                        " category=COALESCE(NULLIF(?,''),category),"
+                        " points=COALESCE(NULLIF(?,''),points),"
+                        " note=COALESCE(NULLIF(?,''),note), updated_at=? WHERE key=?",
+                        (name, platform, platform_id, category, points, note, now, key),
+                    )
+            challenge = self.get(key)
+            assert challenge is not None
+            return challenge
 
     def get(self, key: str) -> Optional[Challenge]:
         with self._conn() as conn:
@@ -190,18 +192,19 @@ class CoordinatorStore:
 
     def set_state(self, key: str, state: str, *, note: str = "") -> Challenge:
         check_state(state)
-        challenge = self.get(key)
-        if challenge is None:
-            raise CoordinatorError(f"unknown challenge {key!r}; register it first")
-        check_transition(challenge.state, state)
-        with self._conn() as conn:
-            conn.execute(
-                "UPDATE challenges SET state=?, note=COALESCE(NULLIF(?,''),note), updated_at=? WHERE key=?",
-                (state, note, self.now(), key),
-            )
-        updated = self.get(key)
-        assert updated is not None
-        return updated
+        with self._lock:
+            challenge = self.get(key)
+            if challenge is None:
+                raise CoordinatorError(f"unknown challenge {key!r}; register it first")
+            check_transition(challenge.state, state)
+            with self._conn() as conn:
+                conn.execute(
+                    "UPDATE challenges SET state=?, note=COALESCE(NULLIF(?,''),note), updated_at=? WHERE key=?",
+                    (state, note, self.now(), key),
+                )
+            updated = self.get(key)
+            assert updated is not None
+            return updated
 
     # ── leases ─────────────────────────────────────────────────────────────
 
@@ -221,86 +224,88 @@ class CoordinatorStore:
         """
         if not owner:
             raise CoordinatorError("owner must not be empty")
-        now = self.now()
-        self.sweep()
+        with self._lock:
+            now = self.now()
+            self.sweep()
 
-        challenge = self.get(key)
-        if challenge is None:
-            raise CoordinatorError(f"unknown challenge {key!r}; register it first")
+            challenge = self.get(key)
+            if challenge is None:
+                raise CoordinatorError(f"unknown challenge {key!r}; register it first")
 
-        live = [c for c in self.claims_for(key) if c.is_live(now)]
-        mine = [c for c in live if c.owner == owner]
-        if mine:
-            claim = mine[0]
-            # Idempotent renew; also lets a lease started angle-less adopt one.
-            new_angle = claim.angle or angle
+            live = [c for c in self.claims_for(key) if c.is_live(now)]
+            mine = [c for c in live if c.owner == owner]
+            if mine:
+                claim = mine[0]
+                # Idempotent renew; also lets a lease started angle-less adopt one.
+                new_angle = claim.angle or angle
+                with self._conn() as conn:
+                    conn.execute(
+                        "UPDATE claims SET heartbeat_at=?, angle=?, ttl_s=MAX(ttl_s,?)"
+                        " WHERE challenge_key=? AND owner=?",
+                        (now, new_angle, int(ttl_s), key, owner),
+                    )
+                claim = self._claim_row(key, owner)
+                return ClaimOutcome(True, "renewed", claim=claim, others=[c for c in live if c.owner != owner])
+
+            others = [c for c in live if c.owner != owner]
+            conflicts = [c for c in others if angle_similarity(angle, c.angle) >= ANGLE_CONFLICT_THRESHOLD]
+            if conflicts and not force:
+                detail = "; ".join(f"{c.owner} on '{c.angle or '(no angle)'}'" for c in conflicts)
+                return ClaimOutcome(
+                    False,
+                    f"angle_conflict with {detail}",
+                    claim=None,
+                    others=live,
+                    inherited=self._inheritable_rounds(key, exclude=owner),
+                )
+
+            warnings: list[str] = []
+            if others:
+                detail = "; ".join(f"{c.owner} on '{c.angle or '(no angle)'}'" for c in others)
+                warnings.append(f"parallel work already running: {detail}")
+
+            inherited = self._inheritable_rounds(key, exclude=owner)
+            lease_id = uuid.uuid4().hex[:16]
             with self._conn() as conn:
                 conn.execute(
-                    "UPDATE claims SET heartbeat_at=?, angle=?, ttl_s=MAX(ttl_s,?)"
-                    " WHERE challenge_key=? AND owner=?",
-                    (now, new_angle, int(ttl_s), key, owner),
+                    "INSERT INTO claims (challenge_key,owner,angle,lease_id,granted_at,heartbeat_at,ttl_s,status)"
+                    " VALUES (?,?,?,?,?,?,?,'active')"
+                    " ON CONFLICT(challenge_key,owner) DO UPDATE SET"
+                    " angle=excluded.angle, lease_id=excluded.lease_id, granted_at=excluded.granted_at,"
+                    " heartbeat_at=excluded.heartbeat_at, ttl_s=excluded.ttl_s, status='active'",
+                    (key, owner, angle, lease_id, now, now, int(ttl_s)),
                 )
-            claim = self.claims_for(key)[0]
-            return ClaimOutcome(True, "renewed", claim=claim, others=[c for c in live if c.owner != owner])
-
-        others = [c for c in live if c.owner != owner]
-        conflicts = [c for c in others if angle_similarity(angle, c.angle) >= ANGLE_CONFLICT_THRESHOLD]
-        if conflicts and not force:
-            detail = "; ".join(f"{c.owner} on '{c.angle or '(no angle)'}'" for c in conflicts)
-            return ClaimOutcome(
-                False,
-                f"angle_conflict with {detail}",
-                claim=None,
-                others=live,
-                inherited=self._inheritable_rounds(key, exclude=owner),
-            )
-
-        warnings: list[str] = []
-        if others:
-            detail = "; ".join(f"{c.owner} on '{c.angle or '(no angle)'}'" for c in others)
-            warnings.append(f"parallel work already running: {detail}")
-
-        inherited = self._inheritable_rounds(key, exclude=owner)
-        lease_id = uuid.uuid4().hex[:16]
-        with self._conn() as conn:
-            conn.execute(
-                "INSERT INTO claims (challenge_key,owner,angle,lease_id,granted_at,heartbeat_at,ttl_s,status)"
-                " VALUES (?,?,?,?,?,?,?,'active')"
-                " ON CONFLICT(challenge_key,owner) DO UPDATE SET"
-                " angle=excluded.angle, lease_id=excluded.lease_id, granted_at=excluded.granted_at,"
-                " heartbeat_at=excluded.heartbeat_at, ttl_s=excluded.ttl_s, status='active'",
-                (key, owner, angle, lease_id, now, now, int(ttl_s)),
-            )
-            conn.execute(
-                "UPDATE challenges SET state=?, updated_at=? WHERE key=? AND state IN (?,?,?)",
-                (STATE_CLAIMED, now, key, STATE_UNCLAIMED, STATE_ABANDONED, STATE_PARKED),
-            )
-        claim = self._claim_row(key, owner)
-        return ClaimOutcome(True, "granted", claim=claim, others=others,
-                            inherited=inherited, warnings=warnings)
+                conn.execute(
+                    "UPDATE challenges SET state=?, updated_at=? WHERE key=? AND state IN (?,?,?)",
+                    (STATE_CLAIMED, now, key, STATE_UNCLAIMED, STATE_ABANDONED, STATE_PARKED),
+                )
+            claim = self._claim_row(key, owner)
+            return ClaimOutcome(True, "granted", claim=claim, others=others,
+                                inherited=inherited, warnings=warnings)
 
     def renew(self, key: str, owner: str, lease_id: str, *, ttl_s: int = DEFAULT_TTL_S) -> Optional[Claim]:
         """Heartbeat. ``None`` means the lease is gone -- the caller keeps working
         (fail-open) but must re-claim before publishing under a live lease."""
-        now = self.now()
-        with self._conn() as conn:
-            row = conn.execute(
-                "SELECT * FROM claims WHERE challenge_key=? AND owner=? AND lease_id=? AND status='active'",
-                (key, owner, lease_id),
-            ).fetchone()
-        if row is None:
-            return None
-        claim = _claim(row)
-        if not claim.is_live(now):
-            self.sweep()
-            return None
-        with self._conn() as conn:
-            conn.execute(
-                "UPDATE claims SET heartbeat_at=?, ttl_s=MAX(ttl_s,?)"
-                " WHERE challenge_key=? AND owner=? AND lease_id=?",
-                (now, int(ttl_s), key, owner, lease_id),
-            )
-        return self._claim_row(key, owner)
+        with self._lock:
+            now = self.now()
+            with self._conn() as conn:
+                row = conn.execute(
+                    "SELECT * FROM claims WHERE challenge_key=? AND owner=? AND lease_id=? AND status='active'",
+                    (key, owner, lease_id),
+                ).fetchone()
+            if row is None:
+                return None
+            claim = _claim(row)
+            if not claim.is_live(now):
+                self.sweep()
+                return None
+            with self._conn() as conn:
+                conn.execute(
+                    "UPDATE claims SET heartbeat_at=?, ttl_s=MAX(ttl_s,?)"
+                    " WHERE challenge_key=? AND owner=? AND lease_id=?",
+                    (now, int(ttl_s), key, owner, lease_id),
+                )
+            return self._claim_row(key, owner)
 
     def release(
         self,
@@ -323,44 +328,45 @@ class CoordinatorStore:
         a run that outlived its own lease still knows what it ruled out, and
         throwing that away is how the same dead end gets paid for twice.
         """
-        note = ""
-        now = self.now()
-        with self._conn() as conn:
-            row = conn.execute(
-                "SELECT * FROM claims WHERE challenge_key=? AND owner=?", (key, owner)
-            ).fetchone()
-        if row is None:
-            note = "no lease held; round recorded anyway"
-        else:
-            claim = _claim(row)
-            if lease_id and claim.lease_id != lease_id:
-                note = "lease id mismatch; round recorded anyway"
-            elif not claim.is_live(now):
-                note = "lease had expired; round recorded anyway"
+        with self._lock:
+            note = ""
+            now = self.now()
             with self._conn() as conn:
-                conn.execute(
-                    "UPDATE claims SET status='released', heartbeat_at=?"
-                    " WHERE challenge_key=? AND owner=?",
-                    (now, key, owner),
-                )
+                row = conn.execute(
+                    "SELECT * FROM claims WHERE challenge_key=? AND owner=?", (key, owner)
+                ).fetchone()
+            if row is None:
+                note = "no lease held; round recorded anyway"
+            else:
+                claim = _claim(row)
+                if lease_id and claim.lease_id != lease_id:
+                    note = "lease id mismatch; round recorded anyway"
+                elif not claim.is_live(now):
+                    note = "lease had expired; round recorded anyway"
+                with self._conn() as conn:
+                    conn.execute(
+                        "UPDATE claims SET status='released', heartbeat_at=?"
+                        " WHERE challenge_key=? AND owner=?",
+                        (now, key, owner),
+                    )
 
-        round_ = self.record_round(
-            key,
-            owner=owner,
-            verdict=verdict,
-            blocked_at=blocked_at,
-            ruled_out=ruled_out,
-            next_hint=next_hint,
-            tool_calls=tool_calls,
-            tokens=tokens,
-            wall_min=wall_min,
-        )
-        if state:
-            try:
-                self.set_state(key, state)
-            except CoordinatorError as exc:
-                note = f"{note}; {exc}" if note else str(exc)
-        return round_, note
+            round_ = self.record_round(
+                key,
+                owner=owner,
+                verdict=verdict,
+                blocked_at=blocked_at,
+                ruled_out=ruled_out,
+                next_hint=next_hint,
+                tool_calls=tool_calls,
+                tokens=tokens,
+                wall_min=wall_min,
+            )
+            if state:
+                try:
+                    self.set_state(key, state)
+                except CoordinatorError as exc:
+                    note = f"{note}; {exc}" if note else str(exc)
+            return round_, note
 
     def record_round(
         self,
@@ -375,38 +381,39 @@ class CoordinatorStore:
         tokens: int = 0,
         wall_min: int = 0,
     ) -> Round:
-        if self.get(key) is None:
-            raise CoordinatorError(f"unknown challenge {key!r}; register it first")
-        round_ = Round(
-            challenge_key=key,
-            owner=owner,
-            verdict=verdict or "stalled",
-            blocked_at=blocked_at,
-            ruled_out=list(ruled_out or []),
-            next_hint=next_hint,
-            tool_calls=int(tool_calls),
-            tokens=int(tokens),
-            wall_min=int(wall_min),
-            recorded_at=self.now(),
-        )
-        with self._conn() as conn:
-            conn.execute(
-                "INSERT INTO rounds (challenge_key,owner,verdict,blocked_at,ruled_out,next_hint,"
-                " tool_calls,tokens,wall_min,recorded_at) VALUES (?,?,?,?,?,?,?,?,?,?)",
-                (
-                    round_.challenge_key,
-                    round_.owner,
-                    round_.verdict,
-                    round_.blocked_at,
-                    json.dumps(round_.ruled_out, ensure_ascii=False),
-                    round_.next_hint,
-                    round_.tool_calls,
-                    round_.tokens,
-                    round_.wall_min,
-                    round_.recorded_at,
-                ),
+        with self._lock:
+            if self.get(key) is None:
+                raise CoordinatorError(f"unknown challenge {key!r}; register it first")
+            round_ = Round(
+                challenge_key=key,
+                owner=owner,
+                verdict=verdict or "stalled",
+                blocked_at=blocked_at,
+                ruled_out=list(ruled_out or []),
+                next_hint=next_hint,
+                tool_calls=int(tool_calls),
+                tokens=int(tokens),
+                wall_min=int(wall_min),
+                recorded_at=self.now(),
             )
-        return round_
+            with self._conn() as conn:
+                conn.execute(
+                    "INSERT INTO rounds (challenge_key,owner,verdict,blocked_at,ruled_out,next_hint,"
+                    " tool_calls,tokens,wall_min,recorded_at) VALUES (?,?,?,?,?,?,?,?,?,?)",
+                    (
+                        round_.challenge_key,
+                        round_.owner,
+                        round_.verdict,
+                        round_.blocked_at,
+                        json.dumps(round_.ruled_out, ensure_ascii=False),
+                        round_.next_hint,
+                        round_.tool_calls,
+                        round_.tokens,
+                        round_.wall_min,
+                        round_.recorded_at,
+                    ),
+                )
+            return round_
 
     # ── findings ───────────────────────────────────────────────────────────
 
@@ -426,34 +433,36 @@ class CoordinatorStore:
         digest = flag_hash(flag)
         if not digest:
             raise CoordinatorError("flag must not be empty")
-        candidate = Finding(
-            flag_sha256=digest,
-            challenge_key=challenge_key,
-            submitted_by=submitted_by,
-            accepted=accepted,
-            recorded_at=self.now(),
-        )
-        with self._conn() as conn:
-            existing = conn.execute(
-                "SELECT * FROM findings WHERE flag_sha256=?", (digest,)
-            ).fetchone()
-            if existing is not None:
-                return candidate, _finding(existing)
-            conn.execute(
-                "INSERT INTO findings (flag_sha256,challenge_key,submitted_by,accepted,recorded_at)"
-                " VALUES (?,?,?,?,?)",
-                (digest, challenge_key, submitted_by, None if accepted is None else int(accepted), candidate.recorded_at),
+        with self._lock:
+            candidate = Finding(
+                flag_sha256=digest,
+                challenge_key=challenge_key,
+                submitted_by=submitted_by,
+                accepted=accepted,
+                recorded_at=self.now(),
             )
-        return candidate, None
+            with self._conn() as conn:
+                existing = conn.execute(
+                    "SELECT * FROM findings WHERE flag_sha256=?", (digest,)
+                ).fetchone()
+                if existing is not None:
+                    return candidate, _finding(existing)
+                conn.execute(
+                    "INSERT INTO findings (flag_sha256,challenge_key,submitted_by,accepted,recorded_at)"
+                    " VALUES (?,?,?,?,?)",
+                    (digest, challenge_key, submitted_by, None if accepted is None else int(accepted), candidate.recorded_at),
+                )
+            return candidate, None
 
     def set_finding_accepted(self, flag: str, accepted: bool) -> Optional[Finding]:
         digest = flag_hash(flag)
-        with self._conn() as conn:
-            conn.execute(
-                "UPDATE findings SET accepted=? WHERE flag_sha256=?", (int(bool(accepted)), digest)
-            )
-            row = conn.execute("SELECT * FROM findings WHERE flag_sha256=?", (digest,)).fetchone()
-        return _finding(row) if row else None
+        with self._lock:
+            with self._conn() as conn:
+                conn.execute(
+                    "UPDATE findings SET accepted=? WHERE flag_sha256=?", (int(bool(accepted)), digest)
+                )
+                row = conn.execute("SELECT * FROM findings WHERE flag_sha256=?", (digest,)).fetchone()
+            return _finding(row) if row else None
 
     # ── queries ────────────────────────────────────────────────────────────
 
@@ -501,60 +510,62 @@ class CoordinatorStore:
 
     def sweep(self) -> int:
         """Mark lapsed leases ``expired``; abandon challenges nobody holds."""
-        now = self.now()
-        with self._conn() as conn:
-            rows = conn.execute(
-                "SELECT challenge_key, owner FROM claims"
-                " WHERE status='active' AND (heartbeat_at + ttl_s) <= ?",
-                (now,),
-            ).fetchall()
-            if not rows:
-                return 0
-            keys = sorted({r["challenge_key"] for r in rows})
-            conn.executemany(
-                "UPDATE claims SET status='expired' WHERE challenge_key=? AND owner=?",
-                [(r["challenge_key"], r["owner"]) for r in rows],
-            )
-            for key in keys:
-                still_live = conn.execute(
-                    "SELECT COUNT(*) AS n FROM claims"
-                    " WHERE challenge_key=? AND status='active' AND (heartbeat_at + ttl_s) > ?",
-                    (key, now),
-                ).fetchone()["n"]
-                if still_live:
-                    continue
-                conn.execute(
-                    "UPDATE challenges SET state=?, updated_at=?"
-                    " WHERE key=? AND state IN (?,?)",
-                    (STATE_ABANDONED, now, key, STATE_CLAIMED, "probing"),
+        with self._lock:
+            now = self.now()
+            with self._conn() as conn:
+                rows = conn.execute(
+                    "SELECT challenge_key, owner FROM claims"
+                    " WHERE status='active' AND (heartbeat_at + ttl_s) <= ?",
+                    (now,),
+                ).fetchall()
+                if not rows:
+                    return 0
+                keys = sorted({r["challenge_key"] for r in rows})
+                conn.executemany(
+                    "UPDATE claims SET status='expired' WHERE challenge_key=? AND owner=?",
+                    [(r["challenge_key"], r["owner"]) for r in rows],
                 )
-        return len(rows)
+                for key in keys:
+                    still_live = conn.execute(
+                        "SELECT COUNT(*) AS n FROM claims"
+                        " WHERE challenge_key=? AND status='active' AND (heartbeat_at + ttl_s) > ?",
+                        (key, now),
+                    ).fetchone()["n"]
+                    if still_live:
+                        continue
+                    conn.execute(
+                        "UPDATE challenges SET state=?, updated_at=?"
+                        " WHERE key=? AND state IN (?,?)",
+                        (STATE_ABANDONED, now, key, STATE_CLAIMED, "probing"),
+                    )
+            return len(rows)
 
     def board(self) -> list[dict[str, Any]]:
         """Everything needed to answer "who is doing what, and what is left"."""
-        self.sweep()
-        now = self.now()
-        with self._conn() as conn:
-            challenges = conn.execute("SELECT * FROM challenges").fetchall()
-        out: list[dict[str, Any]] = []
-        for row in challenges:
-            challenge = _challenge(row)
-            claims = self.claims_for(challenge.key)
-            live = [c for c in claims if c.is_live(now)]
-            rounds = self.rounds_for(challenge.key, limit=1)
-            last = rounds[0] if rounds else None
+        with self._lock:
+            self.sweep()
+            now = self.now()
             with self._conn() as conn:
-                findings = conn.execute(
-                    "SELECT COUNT(*) AS n FROM findings WHERE challenge_key=?", (challenge.key,)
-                ).fetchone()["n"]
-            entry = challenge.to_dict()
-            entry["live_claims"] = [c.to_dict() for c in live]
-            entry["last_round"] = last.to_dict() if last else None
-            entry["findings"] = findings
-            entry["priority"] = _priority(challenge.state, bool(live), last)
-            out.append(entry)
-        out.sort(key=lambda e: (e["priority"], _points_key(e.get("points")), e["key"]))
-        return out
+                challenges = conn.execute("SELECT * FROM challenges").fetchall()
+            out: list[dict[str, Any]] = []
+            for row in challenges:
+                challenge = _challenge(row)
+                claims = self.claims_for(challenge.key)
+                live = [c for c in claims if c.is_live(now)]
+                rounds = self.rounds_for(challenge.key, limit=1)
+                last = rounds[0] if rounds else None
+                with self._conn() as conn:
+                    findings = conn.execute(
+                        "SELECT COUNT(*) AS n FROM findings WHERE challenge_key=?", (challenge.key,)
+                    ).fetchone()["n"]
+                entry = challenge.to_dict()
+                entry["live_claims"] = [c.to_dict() for c in live]
+                entry["last_round"] = last.to_dict() if last else None
+                entry["findings"] = findings
+                entry["priority"] = _priority(challenge.state, bool(live), last)
+                out.append(entry)
+            out.sort(key=lambda e: (e["priority"], _points_key(e.get("points")), e["key"]))
+            return out
 
     def suggest(
         self,

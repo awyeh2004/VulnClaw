@@ -19,10 +19,9 @@ from __future__ import annotations
 
 import json
 import re
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
-from typing import Any
 
 from vulnclaw.agent.agent_state import AgentState, extract_flags, one_line
 from vulnclaw.report.narrative import clean_final_answer, collect_key_facts, is_internal_reason

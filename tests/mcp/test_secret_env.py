@@ -77,3 +77,136 @@ class TestConfigParsing:
 
         assert config.transport.secret_env == {"Authorization": "MCP_TOKEN"}
         assert config.transport.env is None
+
+
+class TestProbeSecretEnv:
+    @pytest.mark.asyncio
+    async def test_http_probe_resolves_secret_env_headers(self, monkeypatch):
+        from contextlib import asynccontextmanager
+        from types import SimpleNamespace
+
+        import vulnclaw.mcp._probe_mixin as probe_mod
+        from vulnclaw.config.schema import MCPServerConfig, VulnClawConfig
+        from vulnclaw.mcp.lifecycle import MCPLifecycleManager
+
+        monkeypatch.setenv("MCP_TOKEN", "sekret-http")
+        captured_headers: list[dict | None] = []
+
+        @asynccontextmanager
+        async def fake_http(url, headers=None, **kwargs):
+            captured_headers.append(headers)
+            yield ("r", "w", None)
+
+        class FakeSession:
+            def __init__(self, *args, **kwargs):
+                pass
+
+            async def __aenter__(self):
+                return self
+
+            async def __aexit__(self, *args):
+                return False
+
+            async def initialize(self):
+                return None
+
+            async def list_tools(self):
+                return SimpleNamespace(tools=[])
+
+        monkeypatch.setattr(probe_mod, "streamablehttp_client", fake_http)
+        monkeypatch.setattr(probe_mod, "ClientSession", FakeSession)
+
+        mgr = MCPLifecycleManager(VulnClawConfig())
+        cfg = MCPServerConfig(
+            name="remote",
+            transport=MCPTransportConfig(
+                type="streamable-http",
+                url="http://127.0.0.1:9999/mcp",
+                env={"Accept": "application/json"},
+                secret_env={"Authorization": "MCP_TOKEN"},
+            ),
+        )
+        ok, _, _ = await mgr._async_probe_http_server(cfg)
+        assert ok is True
+        assert captured_headers == [{"Accept": "application/json", "Authorization": "sekret-http"}]
+
+    @pytest.mark.asyncio
+    async def test_sse_and_stdio_probes_resolve_secret_env_and_fail_closed_on_missing(self, monkeypatch):
+        from contextlib import asynccontextmanager
+        from types import SimpleNamespace
+
+        import vulnclaw.mcp._probe_mixin as probe_mod
+        from vulnclaw.config.schema import MCPServerConfig, VulnClawConfig
+        from vulnclaw.mcp.lifecycle import MCPLifecycleManager
+
+        monkeypatch.setenv("MCP_SSE_KEY", "sekret-sse")
+        monkeypatch.setenv("MCP_STDIO_KEY", "sekret-stdio")
+        seen_sse: list[dict | None] = []
+        seen_stdio: list[dict | None] = []
+
+        @asynccontextmanager
+        async def fake_sse(url, headers=None, **kwargs):
+            seen_sse.append(headers)
+            yield ("r", "w")
+
+        @asynccontextmanager
+        async def fake_stdio(server):
+            seen_stdio.append(server.env)
+            yield ("r", "w")
+
+        class FakeSession:
+            def __init__(self, *args, **kwargs):
+                pass
+
+            async def __aenter__(self):
+                return self
+
+            async def __aexit__(self, *args):
+                return False
+
+            async def initialize(self):
+                return None
+
+            async def list_tools(self):
+                return SimpleNamespace(tools=[])
+
+        monkeypatch.setattr(probe_mod, "sse_client", fake_sse)
+        monkeypatch.setattr(probe_mod, "stdio_client", fake_stdio)
+        monkeypatch.setattr(probe_mod, "ClientSession", FakeSession)
+
+        mgr = MCPLifecycleManager(VulnClawConfig())
+        sse_cfg = MCPServerConfig(
+            name="sse-srv",
+            transport=MCPTransportConfig(
+                type="sse",
+                url="http://127.0.0.1:9999/sse",
+                secret_env={"X-API-Key": "MCP_SSE_KEY"},
+            ),
+        )
+        stdio_cfg = MCPServerConfig(
+            name="stdio-srv",
+            transport=MCPTransportConfig(
+                type="stdio",
+                command="echo",
+                secret_env={"TOKEN": "MCP_STDIO_KEY"},
+            ),
+        )
+        assert (await mgr._async_probe_sse_server(sse_cfg))[0] is True
+        assert (await mgr._async_probe_stdio_server(stdio_cfg))[0] is True
+        assert seen_sse == [{"X-API-Key": "sekret-sse"}]
+        assert seen_stdio == [{"TOKEN": "sekret-stdio"}]
+
+        monkeypatch.delenv("MCP_MISSING", raising=False)
+        bad_cfg = MCPServerConfig(
+            name="missing-srv",
+            transport=MCPTransportConfig(
+                type="stdio",
+                command="echo",
+                secret_env={"TOKEN": "MCP_MISSING"},
+            ),
+        )
+        ok, detail, tools = await mgr._async_probe_stdio_server(bad_cfg)
+        assert ok is False
+        assert "MCP_MISSING" in detail
+        assert tools == []
+

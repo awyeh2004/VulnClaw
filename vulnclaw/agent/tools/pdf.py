@@ -5,8 +5,6 @@ from __future__ import annotations
 import os
 from typing import TYPE_CHECKING, Any
 
-from vulnclaw.agent.tools.subprocess_util import run_subprocess_capture
-
 if TYPE_CHECKING:
     from vulnclaw.agent.agent_context import AgentContext
 
@@ -17,7 +15,7 @@ _PDF_TOOL_NAMES = {"pdf_analyze"}
 
 def extract_pdf_text(pdf_path: str, extract_images: bool = False) -> dict[str, Any]:
     """PDF 文本提取：优先 fitz（PyMuPDF），支持图片 OCR。
-    
+
     Returns:
         {
             "success": bool,
@@ -27,9 +25,9 @@ def extract_pdf_text(pdf_path: str, extract_images: bool = False) -> dict[str, A
             "error": str | None
         }
     """
+
     import fitz
-    from pathlib import Path
-    
+
     if not os.path.exists(pdf_path):
         return {
             "success": False,
@@ -38,17 +36,17 @@ def extract_pdf_text(pdf_path: str, extract_images: bool = False) -> dict[str, A
             "images": [],
             "error": f"PDF not found: {pdf_path}",
         }
-    
+
     try:
         doc = fitz.open(pdf_path)
         pages = len(doc)
         text = ""
         images = []
-        
+
         for page in doc:
             # 提取文本
             text += page.get_text()
-            
+
             # 如果需要提取图片
             if extract_images:
                 for img in page.get_images():
@@ -56,9 +54,9 @@ def extract_pdf_text(pdf_path: str, extract_images: bool = False) -> dict[str, A
                     base_image = doc.extract_image(xref)
                     if base_image:
                         images.append(base_image["image"])
-        
+
         doc.close()
-        
+
         return {
             "success": True,
             "text": text.strip(),

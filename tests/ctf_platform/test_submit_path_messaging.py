@@ -21,9 +21,9 @@ from __future__ import annotations
 import httpx
 import pytest
 
+from tests.platforms import ctf2_payloads
 from vulnclaw.config import settings
 from vulnclaw.ctf_platform import client as ctf2
-from tests.platforms import ctf2_payloads
 
 ENV_CANONICAL = "VULNCLAW_COMPETITION__ALLOW_FLAG_SUBMISSION"
 ENV_SINGLE_UNDERSCORE = "VULNCLAW_COMPETITION_ALLOW_FLAG_SUBMISSION"

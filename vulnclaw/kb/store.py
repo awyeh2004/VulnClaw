@@ -4,7 +4,8 @@ from __future__ import annotations
 
 import json
 import os
-from pathlib import Path
+import re
+from pathlib import Path, PureWindowsPath
 from typing import Any, Optional
 from uuid import uuid4
 
@@ -209,12 +210,13 @@ class KnowledgeStore:
         raw = str(stored or "").strip()
         if not raw:
             return None
+        is_windows_abs = bool(re.match(r"^[A-Za-z]:[/\\]", raw)) or raw.startswith("\\\\")
         candidate = Path(raw)
-        if not candidate.is_absolute():
+        if not is_windows_abs and not candidate.is_absolute():
             candidate = self.store_dir / candidate
         if candidate.exists():
             return candidate
-        if not Path(raw).is_absolute():
+        if not is_windows_abs and not candidate.is_absolute():
             return None
         # A legacy absolute row whose machine path is gone: the file may still be sitting
         # under the CURRENT store (a moved/copied KB), so try the tail as well -- including
@@ -224,7 +226,7 @@ class KnowledgeStore:
         # same-named file of a DIFFERENT category (...\weird\entry.md resolving onto a
         # store category "weird") -- the claim that the category made the tail
         # unambiguous was not actually enforced before.
-        parts = Path(raw).parts
+        parts = PureWindowsPath(raw).parts if is_windows_abs else Path(raw).parts
         for start in range(len(parts)):
             tail = Path(*parts[start:])
             if len(tail.parts) < 2:

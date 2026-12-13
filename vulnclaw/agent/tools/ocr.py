@@ -117,19 +117,19 @@ def execute_ocr(agent: AgentContext, args: dict[str, Any]) -> str:
     lang = str(args.get("lang", "en")).strip()
     use_llm = bool(args.get("use_llm", True))
     prompt = str(args.get("prompt", "") or "").strip() or None
-    
+
     if not image_path:
         return "[!] ocr requires 'image_path'"
-    
+
     # 检查文件是否存在
     if not os.path.exists(image_path):
         return f"[!] image not found: {image_path}"
-    
+
     # 显式指定只用 vision LLM
     if method == "llm":
         vision = _ocr_via_vision_llm(image_path, prompt)
         return f"[+] vision-llm: {vision}" if vision else "[!] vision LLM OCR failed or no credentials"
-    
+
     results = []
     # Text each local engine actually read (no caveat suffix): the flag-plausibility
     # check below must look at the read, not at this module's own prose.
@@ -180,7 +180,7 @@ def execute_ocr(agent: AgentContext, args: dict[str, Any]) -> str:
                     return "\n".join(results)
         except Exception as e:
             results.append(f"[!] pytesseract failed: {str(e)[:100]}")
-    
+
     # Windows.Media.Ocr 分支已删除（2026-10-30 实测）：它用 `await $b`，而
     # PowerShell 5.1 没有 await 关键字（`await : 无法将"await"项识别为 cmdlet`），
     # 所以它**从未产出过任何文本**，只花 0.2–0.4 s（PowerShell 启动），并且失败时
@@ -207,10 +207,10 @@ def execute_ocr(agent: AgentContext, args: dict[str, Any]) -> str:
             results.append(f"[+] vision-llm{note}: {vision}")
             if method in {"auto", "easyocr", "pytesseract"}:
                 return "\n".join(results)
-    
+
     if not results:
         return "[!] All OCR methods failed. Install easyocr for GPU-accelerated OCR."
-    
+
     return "\n".join(results)
 
 

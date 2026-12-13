@@ -26,7 +26,6 @@ from vulnclaw.platforms import base
 from vulnclaw.platforms.base import ChallengeRef
 from vulnclaw.platforms.gcs import (
     GCSAdapter,
-    normalize_exercise_env,
     payload_body,
     row_of,
 )

@@ -191,3 +191,128 @@ class TestResolveEndpoint:
             headers=headers,
         )
         assert response.status_code == 400
+
+    @pytest.mark.asyncio
+    async def test_concurrent_web_tasks_do_not_clobber_each_others_approvals_or_audit(self):
+        manager = _FakeManager()
+        gate = ExecutionGate()
+        channel = WebApprovalChannel(gate)
+        gate.install_channel(channel)
+        audit_1: list[dict] = []
+        audit_2: list[dict] = []
+
+        async def run_one(task_id: str, run_id: str, cmd: str, audit_log: list[dict]):
+            scope = gate.bind_run_scope(run_id, audit_log.append)
+            token = bind_web_task(manager, task_id)
+            try:
+                return await gate.authorize(GateRequest(kind="shell", display=cmd, cwd="/tmp"))
+            finally:
+                reset_web_task(token)
+                gate.unbind_run_scope(scope)
+
+        t1 = asyncio.create_task(run_one("task-1", "run-1", "echo one", audit_1))
+        await asyncio.sleep(0.02)
+        t2 = asyncio.create_task(run_one("task-2", "run-2", "echo two", audit_2))
+
+        deadline = asyncio.get_running_loop().time() + 1.0
+        while (
+            len([e for e in manager.events if e[1] == "approval_required"]) < 2
+            and asyncio.get_running_loop().time() < deadline
+        ):
+            await asyncio.sleep(0.01)
+
+        reqs = {e[0]: e[2]["request_hash"] for e in manager.events if e[1] == "approval_required"}
+        assert set(reqs.keys()) == {"task-1", "task-2"}
+        assert not t1.done(), "starting task-2 must not expire task-1 pending approval"
+
+        assert (await channel.resolve_for_task("task-2", reqs["task-2"], "deny"))["status"] == "resolved"
+        assert (await channel.resolve_for_task("task-1", reqs["task-1"], "approve"))["status"] == "resolved"
+
+        out1, out2 = await asyncio.gather(t1, t2)
+        assert out1.approved is True
+        assert out2.status == "denied"
+        assert all(ev["run_id"] == "run-1" for ev in audit_1)
+        assert all(ev["run_id"] == "run-2" for ev in audit_2)
+        assert [ev["event"] for ev in audit_1] == [
+            "approval_requested",
+            "approval_decision",
+            "approval_completed",
+        ]
+        assert [ev["event"] for ev in audit_2] == [
+            "approval_requested",
+            "approval_decision",
+            "approval_completed",
+        ]
+
+    @pytest.mark.asyncio
+    async def test_gate_notify_closed_supports_async_and_sync_channels(self):
+        gate = ExecutionGate()
+        closed: list[tuple[str, str]] = []
+
+        class _AsyncChannel:
+            async def request_approval(self, view):
+                return "approve"
+
+            async def notify_closed(self, *, request_hash: str, status: str) -> None:
+                await asyncio.sleep(0)
+                closed.append((request_hash, status))
+
+        gate.install_channel(_AsyncChannel())
+        outcome = await gate.authorize(_request())
+        assert outcome.approved is True
+        assert len(closed) == 1
+        assert closed[0][1] == "approved"
+
+    @pytest.mark.asyncio
+    async def test_concurrent_web_tasks_same_command_hash_do_not_collide(self):
+        manager = _FakeManager()
+        gate = ExecutionGate()
+        channel = WebApprovalChannel(gate)
+        gate.install_channel(channel)
+        same_req = GateRequest(kind="shell", display="echo identical", cwd="/tmp")
+
+        async def run_one(task_id: str, run_id: str):
+            scope = gate.bind_run_scope(run_id)
+            token = bind_web_task(manager, task_id)
+            try:
+                return await gate.authorize(same_req)
+            finally:
+                reset_web_task(token)
+                gate.unbind_run_scope(scope)
+
+        t1 = asyncio.create_task(run_one("task-1", "run-1"))
+        t2 = asyncio.create_task(run_one("task-2", "run-2"))
+
+        deadline = asyncio.get_running_loop().time() + 1.0
+        while (
+            len([e for e in manager.events if e[1] == "approval_required"]) < 2
+            and asyncio.get_running_loop().time() < deadline
+        ):
+            await asyncio.sleep(0.01)
+
+        reqs = {
+            e[0]: e[2]["request_hash"]
+            for e in manager.events
+            if e[1] == "approval_required"
+        }
+        assert set(reqs.keys()) == {"task-1", "task-2"}
+        assert reqs["task-1"] == reqs["task-2"]
+
+        # Resolving task-2 must deny only task-2 and leave task-1 pending.
+        res2 = await channel.resolve_for_task("task-2", reqs["task-2"], "deny")
+        assert res2["status"] == "resolved"
+        out2 = await asyncio.wait_for(t2, timeout=1.0)
+        assert out2.status == "denied"
+        assert not t1.done()
+
+        res1 = await channel.resolve_for_task("task-1", reqs["task-1"], "approve")
+        assert res1["status"] == "resolved"
+        out1 = await asyncio.wait_for(t1, timeout=1.0)
+        assert out1.approved is True
+
+        closed = [e for e in manager.events if e[1] == "approval_closed"]
+        assert {(e[0], e[2]["status"]) for e in closed} == {
+            ("task-2", "denied"),
+            ("task-1", "approved"),
+        }
+

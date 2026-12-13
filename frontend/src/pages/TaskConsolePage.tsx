@@ -1,9 +1,11 @@
 import { useMemo, useState } from "react";
-import { createTask, resolveTaskApproval, stopTask } from "../api/web";
+import { createTask, stopTask } from "../api/web";
+import { ApprovalCard } from "../components/ApprovalCard";
 import { ConfirmDialog } from "../components/ConfirmDialog";
 import { useTasksQuery } from "../hooks/queries";
 import { useT, type TFunction } from "../i18n";
 import type { TaskCommand, TaskEvent, TaskOptions, TaskRecord } from "../types/api";
+import { findLatestPendingApproval, type PendingApproval } from "../utils/approvals";
 import {
   formatActionLabel,
   formatActionList,
@@ -29,6 +31,7 @@ function buildActionOptions(t: TFunction) {
 interface TaskConsolePageProps {
   activeTask: TaskRecord | null;
   events: TaskEvent[];
+  pendingApproval?: PendingApproval | null;
   onTaskCreated: (task: TaskRecord) => void;
   onEvent: (event: TaskEvent) => void;
   onFocusTarget: (target: string) => void;
@@ -37,6 +40,7 @@ interface TaskConsolePageProps {
 export function TaskConsolePage({
   activeTask,
   events,
+  pendingApproval: externalPendingApproval,
   onTaskCreated,
   onFocusTarget,
 }: TaskConsolePageProps) {
@@ -62,26 +66,15 @@ export function TaskConsolePage({
   const [error, setError] = useState<string | null>(null);
   const [confirmRunOpen, setConfirmRunOpen] = useState(false);
   const [confirmStopOpen, setConfirmStopOpen] = useState(false);
-  const [approvalBusy, setApprovalBusy] = useState(false);
-  const [approvalError, setApprovalError] = useState<string | null>(null);
 
   const latestEvents = useMemo(() => events.slice(-24).reverse(), [events]);
-  const pendingApproval = useMemo(() => {
-    const closed = new Set(
-      events
-        .filter((item) => item.event === "approval_closed")
-        .map((item) => String(item.payload.request_hash ?? "")),
-    );
-    for (let index = events.length - 1; index >= 0; index -= 1) {
-      const item = events[index];
-      if (item.event !== "approval_required") continue;
-      const requestHash = String(item.payload.request_hash ?? "");
-      if (requestHash && !closed.has(requestHash)) {
-        return { requestHash, payload: item.payload };
-      }
-    }
-    return null;
-  }, [events]);
+  const pendingApproval = useMemo(
+    () =>
+      externalPendingApproval !== undefined
+        ? externalPendingApproval
+        : findLatestPendingApproval(events),
+    [externalPendingApproval, events],
+  );
   const requiresRunConfirmation = command === "exploit" || command === "persistent";
   const scopePreview = formatConstraintSummary({
     only_port: onlyPort.trim() || undefined,
@@ -116,19 +109,6 @@ export function TaskConsolePage({
     if (eventName.includes("stopped")) return "warn";
     if (eventName.includes("state") || eventName.includes("started")) return "info";
     return "info";
-  }
-
-  async function respondToApproval(decision: "approve" | "deny") {
-    if (!activeTask || !pendingApproval) return;
-    setApprovalBusy(true);
-    setApprovalError(null);
-    try {
-      await resolveTaskApproval(activeTask.task_id, pendingApproval.requestHash, decision);
-    } catch (error) {
-      setApprovalError(error instanceof Error ? error.message : String(error));
-    } finally {
-      setApprovalBusy(false);
-    }
   }
 
   function toggleAction(
@@ -392,38 +372,8 @@ export function TaskConsolePage({
               <div className="terminal-line dim">{t("console.no_running")}</div>
             )}
 
-            {pendingApproval && (
-              <div className="approval-card">
-                <h5>{t("console.approval_title")}</h5>
-                <div className="approval-question">
-                  {String(pendingApproval.payload.question ?? "")}
-                </div>
-                <div className="approval-meta">
-                  {[
-                    String(pendingApproval.payload.kind ?? ""),
-                    String(pendingApproval.payload.cwd ?? ""),
-                  ]
-                    .filter(Boolean)
-                    .join(" · ")}
-                </div>
-                <div className="approval-actions">
-                  <button
-                    className="primary-btn"
-                    disabled={approvalBusy}
-                    onClick={() => void respondToApproval("approve")}
-                  >
-                    {t("console.approval_approve")}
-                  </button>
-                  <button
-                    className="danger-btn"
-                    disabled={approvalBusy}
-                    onClick={() => void respondToApproval("deny")}
-                  >
-                    {t("console.approval_deny")}
-                  </button>
-                </div>
-                {approvalError && <div className="approval-error">{approvalError}</div>}
-              </div>
+            {activeTask && pendingApproval && (
+              <ApprovalCard taskId={activeTask.task_id} approval={pendingApproval} />
             )}
 
             {latestEvents.map((item) => (

@@ -143,6 +143,7 @@ def test_pick_libc_build_requires_single_base():
 
 def test_dispatch_includes_libc_lookup():
     import asyncio
+
     from vulnclaw.agent.pwn_local import execute_pwn_local_tool
     out = asyncio.run(execute_pwn_local_tool(None, "libc_lookup", {"symbols": {}}))
     assert "requires symbols" in out

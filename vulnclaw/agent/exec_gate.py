@@ -20,12 +20,19 @@ request. Without any channel the gate refuses with a stable error.
 from __future__ import annotations
 
 import asyncio
+import contextlib
+import contextvars
 import getpass
 import hashlib
+import inspect
 import json
 from dataclasses import dataclass, replace
 from datetime import datetime, timedelta, timezone
 from typing import Any, Protocol
+
+_active_run_id: contextvars.ContextVar[str] = contextvars.ContextVar(
+    "vulnclaw_exec_gate_run_id", default=""
+)
 
 # ── Display escaping ─────────────────────────────────────────────────────
 
@@ -124,6 +131,7 @@ class ApprovalView:
     expires_at: str
     expires_in_seconds: int
     risk: str = ""
+    run_id: str = ""
 
     def to_event_payload(self) -> dict[str, Any]:
         return {
@@ -215,7 +223,12 @@ class ExecutionGate:
         self._lock = asyncio.Lock()
         self._approval_lock = asyncio.Lock()
         self._inflight_hashes: set[str] = set()
+        self._inflight_by_run: set[tuple[str, str]] = set()
         self._pending_by_hash: dict[str, _Pending] = {}
+        self._pending_by_run_hash: dict[tuple[str, str], _Pending] = {}
+        self._run_audit_sinks: dict[str, Any] = {}
+        self._run_approval_locks: dict[str, asyncio.Lock] = {}
+        self._hash_locks: dict[str, asyncio.Lock] = {}
         self.stats: dict[str, int] = {
             "requested": 0,
             "approved": 0,
@@ -251,6 +264,36 @@ class ExecutionGate:
 
         self._audit_sink = sink
 
+    def bind_run_scope(
+        self, run_id: str, audit_sink: Any = None
+    ) -> tuple[str, contextvars.Token[str], bool]:
+        """Bind a per-run audit sink and ContextVar scope without expiring other runs."""
+
+        key = str(run_id or "").strip()
+        installed_sink = False
+        if key and audit_sink is not None:
+            self._run_audit_sinks[key] = audit_sink
+            installed_sink = True
+        token = _active_run_id.set(key)
+        return (key, token, installed_sink)
+
+    def unbind_run_scope(
+        self, handle: tuple[str, contextvars.Token[str], bool] | None
+    ) -> None:
+        """Restore the ContextVar scope and expire any pending approvals owned by this run."""
+
+        if handle is None:
+            return
+        key, token, installed_sink = handle
+        _active_run_id.reset(token)
+        if key:
+            self.expire_pending_for_run(key, "run_finished")
+            if installed_sink:
+                self._run_audit_sinks.pop(key, None)
+            run_lock = self._run_approval_locks.get(key)
+            if run_lock is not None and not run_lock.locked():
+                self._run_approval_locks.pop(key, None)
+
     def set_generation(self, generation: str, *, operator: str = "") -> str:
         """Start a new run generation; expire approvals from the previous one."""
 
@@ -263,13 +306,21 @@ class ExecutionGate:
         return self.generation
 
     def _audit(self, event: str, **fields: Any) -> None:
-        sink = self._audit_sink
+        run_key = str(fields.get("run_id") or "").strip()
+        scoped_run_id = _active_run_id.get()
+        sink = self._run_audit_sinks.get(run_key) if run_key else None
+        if sink is None and scoped_run_id:
+            sink = self._run_audit_sinks.get(scoped_run_id)
+        if sink is None:
+            sink = self._audit_sink
         if sink is None:
             return
+        default_gen = scoped_run_id or self.generation
+        generation = str(fields.pop("generation", default_gen) or "")
         payload = {
             "event": event,
             "timestamp": datetime.now(timezone.utc).isoformat(timespec="seconds"),
-            "generation": self.generation,
+            "generation": generation,
             "operator": str(fields.pop("operator", self.operator) or ""),
             **fields,
         }
@@ -290,19 +341,36 @@ class ExecutionGate:
         self.mode = normalized
         return self.mode
 
-    async def _notify_closed(self, request_hash: str, status: str) -> None:
+    async def _notify_closed(
+        self, request_hash: str, status: str, *, run_id: str = ""
+    ) -> None:
         """Tell the channel the pending left the queue (modal cleanup hook).
 
-        Active channels (CLI y/N) have no use for it; the passive TUI channel
-        uses it to dismiss the blocking modal on expiry/cancellation.
+        Active channels (CLI y/N) have no use for it; passive TUI/Web channels
+        use it to dismiss the modal or close the request card. Supports both
+        synchronous and coroutine ``notify_closed`` implementations.
         """
         closer = getattr(self.channel, "notify_closed", None)
         if closer is None:
             return
         try:
-            await closer(request_hash=request_hash, status=status)
+            kwargs: dict[str, Any] = {"request_hash": request_hash, "status": status}
+            try:
+                if "run_id" in inspect.signature(closer).parameters:
+                    kwargs["run_id"] = run_id
+            except (TypeError, ValueError):
+                pass
+            result = closer(**kwargs)
+            if inspect.isawaitable(result):
+                await result
         except Exception:
             return
+
+    def _lookup_pending(self, request_hash: str, run_id: str = "") -> _Pending | None:
+        target_run = str(run_id or "").strip()
+        if target_run:
+            return self._pending_by_run_hash.get((target_run, request_hash))
+        return self._pending_by_hash.get(request_hash)
 
     # ── Resolution from trusted control ops ──────────────────────────────
 
@@ -313,19 +381,20 @@ class ExecutionGate:
         *,
         operator: str = "",
         source: str = "control",
+        run_id: str = "",
     ) -> dict[str, str]:
         """Apply a trusted decision. Idempotent; hash-keyed; status-only.
 
-        ``request_hash`` is the sole correlation key: identical concurrent
-        requests are deduped into one pending, so the hash uniquely
-        identifies a live request without any receipt number.
+        ``request_hash`` is the primary correlation key (scoped by ``run_id``
+        when provided so concurrent Web tasks with identical commands resolve
+        independently).
         """
         normalized = str(decision or "").strip().lower()
         if normalized not in ("approve", "deny"):
             return {"status": "invalid_decision"}
         audit: dict[str, Any] | None = None
         async with self._lock:
-            pending = self._pending_by_hash.get(request_hash)
+            pending = self._lookup_pending(request_hash, run_id)
             if pending is None:
                 return {"status": "unknown_request"}
             if pending.state != "pending" or pending.future.done():
@@ -337,6 +406,7 @@ class ExecutionGate:
                 "decision": normalized,
                 "kind": pending.view.kind,
                 "run_id": pending.run_id,
+                "generation": pending.generation or self.generation,
                 "operator": operator or self.operator,
                 "source": source,
             }
@@ -347,7 +417,14 @@ class ExecutionGate:
     def expire_all_pending(self, reason: str = "expired") -> int:
         count = 0
         expired: list[dict[str, Any]] = []
-        for pending in list(self._pending_by_hash.values()):
+        seen: set[int] = set()
+        for pending in (
+            *self._pending_by_hash.values(),
+            *self._pending_by_run_hash.values(),
+        ):
+            if id(pending) in seen:
+                continue
+            seen.add(id(pending))
             if pending.state == "pending" and not pending.future.done():
                 pending.state = reason
                 pending.future.set_result("deny")
@@ -357,6 +434,7 @@ class ExecutionGate:
                         "request_hash": pending.view.request_hash,
                         "kind": pending.view.kind,
                         "run_id": pending.run_id,
+                        "generation": pending.generation or self.generation,
                         "reason": reason,
                     }
                 )
@@ -364,7 +442,42 @@ class ExecutionGate:
             self._audit("approval_closed", **item)
         return count
 
-    async def wait_decision(self, request_hash: str) -> str:
+    def expire_pending_for_run(self, run_id: str, reason: str = "expired") -> int:
+        target_run = str(run_id or "").strip()
+        if not target_run:
+            return 0
+        count = 0
+        expired: list[dict[str, Any]] = []
+        seen: set[int] = set()
+        for pending in (
+            *self._pending_by_hash.values(),
+            *self._pending_by_run_hash.values(),
+        ):
+            if id(pending) in seen:
+                continue
+            seen.add(id(pending))
+            if (
+                pending.run_id == target_run
+                and pending.state == "pending"
+                and not pending.future.done()
+            ):
+                pending.state = reason
+                pending.future.set_result("deny")
+                count += 1
+                expired.append(
+                    {
+                        "request_hash": pending.view.request_hash,
+                        "kind": pending.view.kind,
+                        "run_id": pending.run_id,
+                        "generation": pending.generation or target_run,
+                        "reason": reason,
+                    }
+                )
+        for item in expired:
+            self._audit("approval_closed", **item)
+        return count
+
+    async def wait_decision(self, request_hash: str, *, run_id: str = "") -> str:
         """Await the trusted resolution of one pending request.
 
         Passive channels (native TUI control path) emit the approval event
@@ -372,7 +485,7 @@ class ExecutionGate:
         "deny" if the pending vanished (expired/cancelled first).
         """
         async with self._lock:
-            pending = self._pending_by_hash.get(request_hash)
+            pending = self._lookup_pending(request_hash, run_id)
             if pending is None or pending.state != "pending":
                 return "deny"
             future = pending.future
@@ -382,6 +495,7 @@ class ExecutionGate:
 
     async def authorize(self, request: GateRequest, *, run_id: str = "") -> GateOutcome:
         self.stats["requested"] += 1
+        effective_run_id = str(run_id or _active_run_id.get() or "").strip()
 
         # ── full_access: everything runs unattended ──────────────────────
         if self.mode == "full_access":
@@ -389,7 +503,7 @@ class ExecutionGate:
                 "approval_auto",
                 kind=request.kind,
                 status="approved",
-                run_id=run_id,
+                run_id=effective_run_id,
                 source="full_access",
             )
             return GateOutcome(True, "approved")
@@ -447,7 +561,7 @@ class ExecutionGate:
                 "approval_unavailable",
                 kind=request.kind,
                 status="no_channel",
-                run_id=run_id,
+                run_id=effective_run_id,
             )
             return GateOutcome(
                 False,
@@ -460,10 +574,11 @@ class ExecutionGate:
             )
 
         request_hash = request.request_hash()
-        generation = str(run_id or self.generation or "")
+        generation = str(effective_run_id or self.generation or "")
+        run_hash_key = (effective_run_id, request_hash)
 
         async with self._lock:
-            if request_hash in self._inflight_hashes:
+            if run_hash_key in self._inflight_by_run:
                 return GateOutcome(
                     False,
                     "already_pending",
@@ -472,140 +587,187 @@ class ExecutionGate:
                         f"command: {request.display[:80]}"
                     ),
                 )
+            self._inflight_by_run.add(run_hash_key)
             self._inflight_hashes.add(request_hash)
+            channel_snapshot = self.channel
+            if (
+                bool(getattr(channel_snapshot, "supports_concurrent_approvals", False))
+                and effective_run_id
+            ):
+                approval_lock = self._run_approval_locks.setdefault(
+                    effective_run_id, asyncio.Lock()
+                )
+                hash_lock: asyncio.Lock | None = None
+            else:
+                approval_lock = self._approval_lock
+                hash_lock = (
+                    self._hash_locks.setdefault(request_hash, asyncio.Lock())
+                    if bool(getattr(channel_snapshot, "supports_concurrent_approvals", False))
+                    else None
+                )
 
         pending: _Pending | None = None
         try:
-            async with self._approval_lock:
-                # The channel may have been removed while this request waited
-                # behind another approval. Re-check immediately before exposing
-                # the request and fail closed without starting a stale timeout.
-                channel = self.channel
-                if channel is None:
-                    self._audit(
-                        "approval_unavailable",
+            async with approval_lock:
+                async with (hash_lock if hash_lock is not None else contextlib.nullcontext()):
+                    # The channel may have been removed while this request waited
+                    # behind another approval. Re-check immediately before exposing
+                    # the request and fail closed without starting a stale timeout.
+                    channel = self.channel
+                    if channel is None:
+                        self._audit(
+                            "approval_unavailable",
+                            kind=request.kind,
+                            status="no_channel",
+                            run_id=effective_run_id,
+                        )
+                        return GateOutcome(
+                            False,
+                            "no_channel",
+                            message=(
+                                "no trusted approval channel is installed. Run interactively "
+                                "(CLI/TUI) to approve executions, or configure "
+                                "safety.permission_mode explicitly."
+                            ),
+                        )
+
+                    # Mask credentials BEFORE escaping: the operator must be able to
+                    # judge the command, and the prompt must not be the place a live
+                    # password gets pasted from. Evidence keeps the raw text -- see
+                    # utils/sanitize_display.py for why the two scopes differ.
+                    display_masked, detail_masked = mask_for_approval(
+                        request.display, request.detail
+                    )
+                    view = ApprovalView(
+                        request_hash=request_hash,
                         kind=request.kind,
-                        status="no_channel",
-                        run_id=run_id,
+                        display_escaped=visualize_for_display(display_masked),
+                        cwd=visualize_single_line_for_display(request.cwd),
+                        detail=visualize_for_display(detail_masked),
+                        expires_at=(
+                            datetime.now(timezone.utc) + timedelta(seconds=self.timeout_seconds)
+                        ).isoformat(timespec="seconds"),
+                        expires_in_seconds=self.timeout_seconds,
+                        risk="Executes with current user privileges; not sandboxed.",
+                        run_id=effective_run_id,
                     )
-                    return GateOutcome(
-                        False,
-                        "no_channel",
-                        message=(
-                            "no trusted approval channel is installed. Run interactively "
-                            "(CLI/TUI) to approve executions, or configure "
-                            "safety.permission_mode explicitly."
-                        ),
+                    self._audit(
+                        "approval_requested",
+                        request_hash=request_hash,
+                        kind=view.kind,
+                        display=view.display_escaped[:300],
+                        cwd=view.cwd,
+                        detail=view.detail[:300],
+                        expires_at=view.expires_at,
+                        run_id=effective_run_id,
+                        generation=generation,
+                        source="channel",
                     )
+                    pending = _Pending(view, generation=generation, run_id=effective_run_id)
+                    async with self._lock:
+                        self._pending_by_hash[request_hash] = pending
+                        if effective_run_id:
+                            self._pending_by_run_hash[(effective_run_id, request_hash)] = pending
 
-                # Mask credentials BEFORE escaping: the operator must be able to
-                # judge the command, and the prompt must not be the place a live
-                # password gets pasted from. Evidence keeps the raw text -- see
-                # utils/sanitize_display.py for why the two scopes differ.
-                display_masked, detail_masked = mask_for_approval(
-                    request.display, request.detail
-                )
-                view = ApprovalView(
-                    request_hash=request_hash,
-                    kind=request.kind,
-                    display_escaped=visualize_for_display(display_masked),
-                    cwd=visualize_single_line_for_display(request.cwd),
-                    detail=visualize_for_display(detail_masked),
-                    expires_at=(
-                        datetime.now(timezone.utc) + timedelta(seconds=self.timeout_seconds)
-                    ).isoformat(timespec="seconds"),
-                    expires_in_seconds=self.timeout_seconds,
-                    risk="Executes with current user privileges; not sandboxed.",
-                )
-                self._audit(
-                    "approval_requested",
-                    request_hash=request_hash,
-                    kind=view.kind,
-                    display=view.display_escaped[:300],
-                    cwd=view.cwd,
-                    detail=view.detail[:300],
-                    expires_at=view.expires_at,
-                    run_id=run_id,
-                    generation=generation,
-                    source="channel",
-                )
-                pending = _Pending(view, generation=generation, run_id=run_id)
-                async with self._lock:
-                    self._pending_by_hash[request_hash] = pending
+                    decision: str | None = None
+                    try:
+                        decision = await asyncio.wait_for(
+                            channel.request_approval(view), timeout=self.timeout_seconds
+                        )
+                    except asyncio.TimeoutError:
+                        decision = "expired"
+                    except asyncio.CancelledError:
+                        await self._settle(pending, request_hash, "cancelled")
+                        self.stats["cancelled"] += 1
+                        self._audit(
+                            "approval_completed",
+                            request_hash=request_hash,
+                            kind=view.kind,
+                            status="cancelled",
+                            run_id=effective_run_id,
+                            generation=generation,
+                            source="channel",
+                        )
+                        await self._notify_closed(
+                            request_hash, "cancelled", run_id=effective_run_id
+                        )
+                        raise
+                    except Exception as exc:  # channel malfunction must never auto-approve
+                        await self._settle(pending, request_hash, "cancelled")
+                        self.stats["cancelled"] += 1
+                        self._audit(
+                            "approval_completed",
+                            request_hash=request_hash,
+                            kind=view.kind,
+                            status="cancelled",
+                            run_id=effective_run_id,
+                            generation=generation,
+                            source="channel",
+                        )
+                        await self._notify_closed(
+                            request_hash, "cancelled", run_id=effective_run_id
+                        )
+                        return GateOutcome(
+                            False,
+                            "channel_error",
+                            message=f"approval channel failed: {exc.__class__.__name__}",
+                        )
 
-                decision: str | None = None
-                try:
-                    decision = await asyncio.wait_for(
-                        channel.request_approval(view), timeout=self.timeout_seconds
-                    )
-                except asyncio.TimeoutError:
-                    decision = "expired"
-                except asyncio.CancelledError:
-                    await self._settle(pending, request_hash, "cancelled")
-                    self.stats["cancelled"] += 1
+                    # A resolution applied through gate.resolve() is authoritative
+                    # for passive channels. Active channels settle from their return
+                    # value. Either path updates the same pending before cleanup.
+                    async with self._lock:
+                        if pending.state == "pending":
+                            pending.state = {
+                                "approve": "approved",
+                                "deny": "denied",
+                            }.get(str(decision), "expired")
+                        status = pending.state
+                    self.stats[status] = self.stats.get(status, 0) + 1
                     self._audit(
                         "approval_completed",
                         request_hash=request_hash,
                         kind=view.kind,
-                        status="cancelled",
-                        run_id=run_id,
+                        status=status,
+                        run_id=effective_run_id,
+                        generation=generation,
                         source="channel",
                     )
-                    await self._notify_closed(request_hash, "cancelled")
-                    raise
-                except Exception as exc:  # channel malfunction must never auto-approve
-                    await self._settle(pending, request_hash, "cancelled")
-                    self.stats["cancelled"] += 1
-                    self._audit(
-                        "approval_completed",
-                        request_hash=request_hash,
-                        kind=view.kind,
-                        status="cancelled",
-                        run_id=run_id,
-                        source="channel",
+                    await self._notify_closed(
+                        request_hash, status, run_id=effective_run_id
                     )
-                    await self._notify_closed(request_hash, "cancelled")
-                    return GateOutcome(
-                        False,
-                        "channel_error",
-                        message=f"approval channel failed: {exc.__class__.__name__}",
-                    )
-
-                # A resolution applied through gate.resolve() is authoritative
-                # for passive channels. Active channels settle from their return
-                # value. Either path updates the same pending before cleanup.
-                async with self._lock:
-                    if pending.state == "pending":
-                        pending.state = {
-                            "approve": "approved",
-                            "deny": "denied",
-                        }.get(str(decision), "expired")
-                    status = pending.state
-                self.stats[status] = self.stats.get(status, 0) + 1
-                self._audit(
-                    "approval_completed",
-                    request_hash=request_hash,
-                    kind=view.kind,
-                    status=status,
-                    run_id=run_id,
-                    source="channel",
-                )
-                await self._notify_closed(request_hash, status)
-                if status != "approved":
-                    return GateOutcome(False, status)
-                return GateOutcome(True, "approved")
+                    if status != "approved":
+                        return GateOutcome(False, status)
+                    return GateOutcome(True, "approved")
         finally:
             async with self._lock:
                 if pending is not None and self._pending_by_hash.get(request_hash) is pending:
                     self._pending_by_hash.pop(request_hash, None)
-                self._inflight_hashes.discard(request_hash)
+                if (
+                    pending is not None
+                    and pending.run_id
+                    and self._pending_by_run_hash.get((pending.run_id, request_hash)) is pending
+                ):
+                    self._pending_by_run_hash.pop((pending.run_id, request_hash), None)
+                self._inflight_by_run.discard(run_hash_key)
+                if not any(h == request_hash for _, h in self._inflight_by_run):
+                    self._inflight_hashes.discard(request_hash)
+                    hl = self._hash_locks.get(request_hash)
+                    if hl is not None and not hl.locked():
+                        self._hash_locks.pop(request_hash, None)
 
     async def _settle(self, pending: _Pending, request_hash: str, state: str) -> None:
         async with self._lock:
             if pending.state == "pending" and not pending.future.done():
                 pending.state = state
                 pending.future.set_result("deny")
-            self._pending_by_hash.pop(request_hash, None)
+            if self._pending_by_hash.get(request_hash) is pending:
+                self._pending_by_hash.pop(request_hash, None)
+            if (
+                pending.run_id
+                and self._pending_by_run_hash.get((pending.run_id, request_hash)) is pending
+            ):
+                self._pending_by_run_hash.pop((pending.run_id, request_hash), None)
 
     # ── Legacy synchronous bridge (report verifier) ──────────────────────
 

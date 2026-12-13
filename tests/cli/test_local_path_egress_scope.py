@@ -16,9 +16,9 @@ from types import SimpleNamespace
 
 import pytest
 
+from vulnclaw.agent.builtin_tools import enforce_host_path_constraints
 from vulnclaw.cli.main import _apply_local_path_constraints
 from vulnclaw.config.domain_models import TaskConstraints
-from vulnclaw.agent.builtin_tools import enforce_host_path_constraints
 
 LOCAL_TARGET = r"D:\vulnclaw\work\ir-collection\case-01"
 

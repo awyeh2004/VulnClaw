@@ -9,9 +9,9 @@ from __future__ import annotations
 
 from vulnclaw.gcs_platform.client import access_key, api_base_url, is_configured
 from vulnclaw.gcs_platform.tools import (
+    GCS_READ_TOOLS,
     GCS_TOOL_NAMES,
     GCS_TOOL_NAMES_BY_SCHEMA,
-    GCS_READ_TOOLS,
     dispatch_gcs_tool,
     exercise_ready_poll,
     gcs_tool_schemas,

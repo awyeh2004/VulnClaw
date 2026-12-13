@@ -14,12 +14,12 @@ from pathlib import Path
 
 from typer.testing import CliRunner
 
+from tests.traffic.test_evidence_store import _exchange
 from vulnclaw.cli.main import app
 from vulnclaw.config.domain_models import EvidenceRef, VulnerabilityFinding
-from vulnclaw.traffic.paths import evidence_dir
 from vulnclaw.traffic.evidence import EvidenceStore
+from vulnclaw.traffic.paths import evidence_dir
 from vulnclaw.traffic.store import TrafficStore
-from tests.traffic.test_evidence_store import _exchange
 
 SNAP_A = "snap-aaaa"
 SNAP_B = "snap-bbbb"

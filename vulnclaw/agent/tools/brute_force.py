@@ -5,15 +5,25 @@ from __future__ import annotations
 import os
 import re
 from typing import TYPE_CHECKING, Any
+from urllib.parse import urljoin, urlparse
 
 from vulnclaw.agent.tools._shared import _runtime_config
-from vulnclaw.utils.http_client import (
-    async_http_client as make_async_http_client,
-    resolve_egress_proxy,
-)
+from vulnclaw.config.url_utils import infer_port_from_url
+from vulnclaw.utils.http_client import async_http_client as make_async_http_client
+from vulnclaw.utils.http_client import resolve_egress_proxy
 
 if TYPE_CHECKING:
     from vulnclaw.agent.agent_context import AgentContext
+
+ALLOWED_PASSWORD_ENV_PREFIXES = ("TARGET_", "VULNCLAW_TARGET_")
+_ENV_VAR_NAME_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
+
+
+def _is_allowed_password_env(name: str) -> bool:
+    """Only allow target-scoped env vars so prompts cannot exfiltrate framework/LLM secrets."""
+    if not _ENV_VAR_NAME_RE.fullmatch(name):
+        return False
+    return name.upper().startswith(ALLOWED_PASSWORD_ENV_PREFIXES)
 
 
 def _sync_cookies_to_shared_jar(
@@ -56,11 +66,23 @@ def resolve_password_inputs(args: dict[str, Any]) -> tuple[Any, str, str]:
     passwords_env = str(args.get("passwords_env") or "").strip()
     password_env = str(args.get("password_env") or "").strip()
     if password_env:
+        if not _is_allowed_password_env(password_env):
+            return (
+                [],
+                password_env,
+                f"[!] 环境变量 {password_env} 不在允许的命名空间内（需以 TARGET_ 或 VULNCLAW_TARGET_ 开头）",
+            )
         secret = os.environ.get(password_env, "")
         if not secret:
             return [], password_env, f"[!] 环境变量 {password_env} 未设置或为空"
         return [secret], password_env, ""
     if passwords_env:
+        if not _is_allowed_password_env(passwords_env):
+            return (
+                [],
+                passwords_env,
+                f"[!] 环境变量 {passwords_env} 不在允许的命名空间内（需以 TARGET_ 或 VULNCLAW_TARGET_ 开头）",
+            )
         raw = os.environ.get(passwords_env, "")
         if not raw.strip():
             return [], passwords_env, f"[!] 环境变量 {passwords_env} 未设置或为空"
@@ -79,21 +101,53 @@ async def execute_brute_force(agent: AgentContext, args: dict[str, Any]) -> str:
     import asyncio
     import time
 
+    from vulnclaw.agent import builtin_tools as _bt
+
     url = str(args.get("url", "") or "").strip()
     password_field = str(args.get("password_field", "") or "").strip()
     csrf_field = str(args.get("csrf_field", "") or "").strip()
     username_field = str(args.get("username_field", "") or "").strip()
     username = str(args.get("username", "") or "").strip()
-    passwords, secret_source, input_error = resolve_password_inputs(args)
-    if input_error:
-        return input_error
     success_keyword = str(args.get("success_keyword", "") or "").strip()
     failure_keyword = str(args.get("failure_keyword", "") or "").strip()
     submit_action = str(args.get("submit_action", "") or "").strip()
     extra_data = args.get("extra_data", {}) or {}
-    submit_url = submit_action or url
 
-    if not url or not password_field or not passwords:
+    if not url or not password_field:
+        return "[!] 缺少必需参数: url, password_field, passwords/passwords_env/password_env"
+
+    submit_url = urljoin(url, submit_action) if submit_action else url
+
+    def _check_url_scope(candidate: str) -> str | None:
+        parsed = urlparse(candidate)
+        if parsed.scheme not in {"http", "https"} or not parsed.hostname:
+            return f"[!] 无效的 http(s) URL: {candidate}"
+        host = parsed.hostname.lower()
+        path = (parsed.path or "/").rstrip("/") or "/"
+        violation = _bt.enforce_host_path_constraints(
+            agent, host=host, path=path, target=parsed.hostname
+        )
+        if violation:
+            return violation
+        port = infer_port_from_url(candidate)
+        if port is not None:
+            port_violation = _bt.enforce_port_constraints(
+                agent, [port], target=parsed.hostname
+            )
+            if port_violation:
+                return port_violation
+        return None
+
+    for candidate in dict.fromkeys((url, submit_url)):
+        scope_error = _check_url_scope(candidate)
+        if scope_error:
+            return scope_error
+
+    passwords, secret_source, input_error = resolve_password_inputs(args)
+    if input_error:
+        return input_error
+
+    if not passwords:
         return "[!] 缺少必需参数: url, password_field, passwords/passwords_env/password_env"
 
     if not isinstance(passwords, list) or not passwords:
@@ -110,7 +164,7 @@ async def execute_brute_force(agent: AgentContext, args: dict[str, Any]) -> str:
         return password[:limit].replace("\n", "\\n")
 
     try:
-        import httpx
+        import httpx  # noqa: F401
     except ImportError:
         return "[!] httpx 未安装，无法执行爆破"
 
@@ -142,12 +196,18 @@ async def execute_brute_force(agent: AgentContext, args: dict[str, Any]) -> str:
     # back to the shared _fetch_cookies jar after a successful login.
     session_cookies: list[tuple[str, str, str, str]] = []  # name, value, domain, path
 
+    async def _enforce_redirect_scope(request: Any) -> None:
+        violation = _check_url_scope(str(request.url))
+        if violation:
+            raise RuntimeError(violation)
+
     async with make_async_http_client(
-        targets=url,
+        targets=list(dict.fromkeys((url, submit_url))),
         proxy=resolve_egress_proxy(_runtime_config(agent)),
         verify=False,
         timeout=30.0,
         follow_redirects=True,
+        event_hooks={"request": [_enforce_redirect_scope]},
     ) as client:
         # Step 1: Get login page for initial CSRF and session
         try:
@@ -157,6 +217,8 @@ async def execute_brute_force(agent: AgentContext, args: dict[str, Any]) -> str:
             )
             html = resp.text
         except Exception as e:
+            if "[constraint_violation]" in str(e):
+                return str(e)
             return f"[!] 获取登录页失败: {e}"
 
         csrf_token = extract_csrf(html, csrf_field)
@@ -244,6 +306,8 @@ async def execute_brute_force(agent: AgentContext, args: dict[str, Any]) -> str:
                     break
 
             except Exception as e:
+                if "[constraint_violation]" in str(e):
+                    return str(e)
                 pw_preview = preview_password(password, 30)
                 results.append(f"[!] {pw_preview} → 请求失败: {e}")
                 continue

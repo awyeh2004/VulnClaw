@@ -1,6 +1,5 @@
 """Tests for competition-mode strategy (latency probe / easy-first plan)."""
 
-import pytest
 
 from vulnclaw.config.llm_utils import probe_llm_latency
 

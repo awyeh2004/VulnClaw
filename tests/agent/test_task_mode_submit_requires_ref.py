@@ -19,8 +19,6 @@ from __future__ import annotations
 
 from types import SimpleNamespace
 
-import pytest
-
 from vulnclaw.agent import solver
 from vulnclaw.agent.task_mode import mode_instruction
 

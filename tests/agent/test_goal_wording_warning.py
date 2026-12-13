@@ -20,8 +20,6 @@ productive while systematically avoiding the one path that would have worked.
 
 from __future__ import annotations
 
-import pytest
-
 from vulnclaw.agent.input_analysis import (
     extract_goal_prohibitions,
     goal_wording_warning,

@@ -24,8 +24,8 @@ from vulnclaw.platforms import base, bootstrap, registry
 from vulnclaw.platforms.gcs import (
     GCSAdapter,
     GCSError,
-    extract_endpoints,
     exercise_tree,
+    extract_endpoints,
     normalize_exercise_env,
     notice_from_row,
     submit_accepted,

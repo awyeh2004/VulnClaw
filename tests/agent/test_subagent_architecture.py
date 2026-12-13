@@ -1277,3 +1277,56 @@ async def test_runtime_writes_one_checkpoint_per_group_member(
         for path in checkpoints
     )
     await runtime.service.shutdown()
+
+
+@pytest.mark.asyncio
+async def test_subagent_inherits_parent_run_dir(tmp_path, monkeypatch):
+    from vulnclaw.agent.solver import SolveResult
+    from vulnclaw.agent.subagent.integration import (
+        execute_agent_run,
+        get_task_runtime,
+    )
+
+    class FakeAgent:
+        def __init__(self, config=None, mcp_manager=None):
+            self.config = config or VulnClawConfig()
+            self.mcp_manager = mcp_manager
+            self.context = ContextManager()
+            self.context.state.target = "http://target.local"
+            self.active_role = None
+            self._subagent_ctx = SubagentContext()
+            self._key_pool = ["k"]
+            self._client = None
+
+        def _child_factory(self):
+            return FakeAgent(self.config, self.mcp_manager)
+
+    seen_run_dirs: list[str] = []
+
+    async def fake_solve(child, *, origin, goal, max_steps=1, max_tool_rounds=1, **kwargs):
+        seen_run_dirs.append(getattr(child, "run_dir", ""))
+        child.context.state.agent_state.final_answer = "FINAL: done"
+        return SolveResult(
+            completed=True,
+            reason="done",
+            steps=1,
+            evidence=0,
+            agent_state=child.context.state.agent_state,
+        )
+
+    monkeypatch.setattr("vulnclaw.config.settings.SESSIONS_DIR", tmp_path)
+    monkeypatch.setattr("vulnclaw.agent.solver.solve", fake_solve)
+    root = FakeAgent()
+    root.run_dir = str(tmp_path / "run-123")
+    await execute_agent_run(
+        root,
+        {
+            "description": "recon",
+            "prompt": "inspect target",
+            "agent_type": "researcher",
+        },
+    )
+    runtime = get_task_runtime(root)
+    await runtime.service.shutdown()
+    assert seen_run_dirs == [str(tmp_path / "run-123")]
+

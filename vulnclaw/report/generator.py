@@ -439,7 +439,6 @@ def generate_report(
     # excluded ones are listed WITH their reason instead of vanishing.
     from vulnclaw.report.triage import Verdict, classify, exclusion_line
 
-    triaged: list[tuple[VulnerabilityFinding, object]] = []
     kept: list[VulnerabilityFinding] = []
     excluded_lines: list[str] = []
     needs_review_lines: list[str] = []

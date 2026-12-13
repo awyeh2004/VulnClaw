@@ -43,10 +43,9 @@ def test_platform_submit_is_gated_on_the_mcp_route_too(monkeypatch):
 
 def test_an_unreadable_profile_blocks_instead_of_allowing(monkeypatch):
     """A policy read error must not become a scoring attempt."""
+    import vulnclaw.config.profile as profile_mod
     from vulnclaw.agent import builtin_tools
     from vulnclaw.mcp import lifecycle
-
-    import vulnclaw.config.profile as profile_mod
 
     def _boom():
         raise RuntimeError("profile policy unreadable")

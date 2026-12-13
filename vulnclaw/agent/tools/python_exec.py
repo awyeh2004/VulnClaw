@@ -68,7 +68,6 @@ def _shadowing_hint_for_stderr(agent: AgentContext, stderr_text: str) -> str:
         return ""
     try:
         from vulnclaw.agent import builtin_tools as _bt
-
         from vulnclaw.agent.tools.shell_exec import shadowing_files
 
         # The staged script lives in <scratch>/.vulnclaw-scripts, so the directory

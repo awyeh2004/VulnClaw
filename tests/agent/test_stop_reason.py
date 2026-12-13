@@ -14,8 +14,6 @@ These tests pin the two halves of the fix:
 
 from __future__ import annotations
 
-import pytest
-
 from vulnclaw.agent.agent_state import AgentState
 from vulnclaw.cli.status_display import format_stop_status
 from vulnclaw.config.domain_models import StopReason

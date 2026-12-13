@@ -147,7 +147,12 @@ async def _run_task(manager: WebTaskManager, task_id: str, request: TaskCreateRe
     finally:
         if task_token is not None:
             reset_web_task(task_token)
-        mcp_manager.stop_all()
+        if hasattr(manager, "flush"):
+            await manager.flush()
+        if hasattr(mcp_manager, "astop_all"):
+            await mcp_manager.astop_all()
+        else:
+            mcp_manager.stop_all()
 
 
 def _build_cycle_step_callback(manager: WebTaskManager, task_id: str):

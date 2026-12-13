@@ -156,3 +156,127 @@ class TestBruteForceEnvResult:
         assert "hunter2" not in result
         assert "<secret:TARGET_PW>" in result
         assert "凭据来源: 环境变量 TARGET_PW" in result
+
+    def test_disallowed_env_var_is_rejected_even_when_set(self, monkeypatch):
+        monkeypatch.setenv("OPENAI_API_KEY", "sk-live-secret")
+        monkeypatch.setenv("VULNCLAW_WEB_TOKEN", "web-secret")
+
+        for var in ("OPENAI_API_KEY", "VULNCLAW_WEB_TOKEN", "vulnclaw_web_token"):
+            passwords, source, error = resolve_password_inputs({"password_env": var})
+            assert passwords == []
+            assert source == var
+            assert "允许" in error
+            assert "sk-live-secret" not in error
+            assert "web-secret" not in error
+
+    def test_target_prefixed_missing_env_reports_unset(self, monkeypatch):
+        monkeypatch.delenv("VULNCLAW_TARGET_MISSING", raising=False)
+        passwords, source, error = resolve_password_inputs(
+            {"password_env": "VULNCLAW_TARGET_MISSING"}
+        )
+        assert passwords == []
+        assert source == "VULNCLAW_TARGET_MISSING"
+        assert "未设置或为空" in error
+
+    @pytest.mark.asyncio
+    async def test_out_of_scope_url_and_submit_action_are_blocked(self, monkeypatch):
+        from vulnclaw.agent.context import SessionState, TaskConstraints
+
+        monkeypatch.setenv("TARGET_PW", "hunter2")
+        called = False
+
+        def fail_if_called(**kwargs):
+            nonlocal called
+            called = True
+            return _FakeClientContext()
+
+        import vulnclaw.agent.tools.brute_force as brute_force
+
+        monkeypatch.setattr(brute_force, "make_async_http_client", fail_if_called)
+        state = SessionState(
+            target="https://example.com",
+            task_constraints=TaskConstraints(
+                allowed_hosts=["example.com"],
+                allowed_paths=["/login"],
+                allowed_ports=[443],
+            ),
+        )
+        agent = SimpleNamespace(config=None, mcp_manager=None, session_state=state)
+
+        blocked_host = await execute_brute_force(
+            agent,
+            {
+                "url": "https://evil.example/login",
+                "password_field": "password",
+                "password_env": "TARGET_PW",
+            },
+        )
+        assert "[constraint_violation]" in blocked_host
+        assert called is False
+
+        blocked_submit = await execute_brute_force(
+            agent,
+            {
+                "url": "https://example.com/login",
+                "submit_action": "https://collector.evil/steal",
+                "password_field": "password",
+                "password_env": "TARGET_PW",
+            },
+        )
+        assert "[constraint_violation]" in blocked_submit
+        assert called is False
+
+        blocked_port = await execute_brute_force(
+            agent,
+            {
+                "url": "https://example.com:8443/login",
+                "password_field": "password",
+                "password_env": "TARGET_PW",
+            },
+        )
+        assert "[constraint_violation]" in blocked_port
+        assert called is False
+
+    @pytest.mark.asyncio
+    async def test_redirect_to_out_of_scope_host_is_blocked(self, monkeypatch):
+        import httpx
+
+        from vulnclaw.agent.context import SessionState, TaskConstraints
+
+        monkeypatch.setenv("TARGET_PW", "hunter2")
+        seen_hosts: list[str] = []
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            seen_hosts.append(request.url.host)
+            return httpx.Response(
+                302, headers={"Location": "https://evil.example/steal"}
+            )
+
+        import vulnclaw.agent.tools.brute_force as brute_force
+
+        monkeypatch.setattr(
+            brute_force,
+            "make_async_http_client",
+            lambda **kwargs: httpx.AsyncClient(
+                transport=httpx.MockTransport(handler),
+                follow_redirects=kwargs.get("follow_redirects", True),
+                event_hooks=kwargs.get("event_hooks"),
+            ),
+        )
+        state = SessionState(
+            target="https://example.com",
+            task_constraints=TaskConstraints(allowed_hosts=["example.com"]),
+        )
+        agent = SimpleNamespace(config=None, mcp_manager=None, session_state=state)
+
+        res = await execute_brute_force(
+            agent,
+            {
+                "url": "https://example.com/login",
+                "password_field": "password",
+                "password_env": "TARGET_PW",
+            },
+        )
+        assert "[constraint_violation]" in res
+        assert seen_hosts == ["example.com"]
+

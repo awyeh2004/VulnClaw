@@ -14,7 +14,6 @@ survive -- a blanket "sk-…" filter would delete the finding the operator asked
 from __future__ import annotations
 
 import json
-from pathlib import Path
 
 import pytest
 

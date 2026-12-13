@@ -26,10 +26,20 @@ from vulnclaw.agent.solver import _vision_route_instruction
 
 
 def _write_png(tmp_path):
-    from PIL import Image
+    import struct
+    import zlib
 
+    def _chunk(tag: bytes, data: bytes) -> bytes:
+        return struct.pack(">I", len(data)) + tag + data + struct.pack(">I", zlib.crc32(tag + data) & 0xFFFFFFFF)
+
+    png_bytes = (
+        b"\x89PNG\r\n\x1a\n"
+        + _chunk(b"IHDR", struct.pack(">IIBBBBB", 1, 1, 8, 2, 0, 0, 0))
+        + _chunk(b"IDAT", zlib.compress(b"\x00\xff\xff\xff"))
+        + _chunk(b"IEND", b"")
+    )
     path = tmp_path / "img.png"
-    Image.new("RGB", (8, 8), "white").save(path)
+    path.write_bytes(png_bytes)
     return str(path)
 
 

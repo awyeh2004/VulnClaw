@@ -1,4 +1,3 @@
-import pytest
 
 from vulnclaw.ctf_platform.submit_guard import (
     SubmitGuard,

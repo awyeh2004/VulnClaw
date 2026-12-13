@@ -124,7 +124,7 @@ def ctf2(
             if predownloaded
             else ""
         )
-        + f"Solve from the description and those attachments "
+        + "Solve from the description and those attachments "
         + (
             "and, if a dynamic target is required, start it with platform_start_env, "
             "poll platform_read_env until it reports the target as usable, and "
@@ -1074,7 +1074,7 @@ def where(
     """
     from vulnclaw.attempt_index import build_index, summarize
 
-    cfg = _from_main("load_config")()
+    _from_main("load_config")()
     challenges = _from_main("_platform_challenges")()
 
     index = build_index()

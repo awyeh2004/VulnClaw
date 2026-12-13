@@ -12,7 +12,7 @@ from __future__ import annotations
 import contextvars
 import getpass
 import threading
-from typing import Any, TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 from vulnclaw.agent.exec_gate import ApprovalView, get_execution_gate
 
@@ -39,10 +39,14 @@ def reset_web_task(token: Any) -> None:
 class WebApprovalChannel:
     """Publishes approval requests into the owning task's SSE stream."""
 
+    supports_concurrent_approvals = True
+
     def __init__(self, gate: Any = None) -> None:
         self._gate = gate or get_execution_gate()
-        self._owners: dict[str, tuple[Any, str]] = {}
-        self._closed: set[str] = set()
+        self._owners: dict[tuple[str, str], tuple[Any, str, int]] = {}
+        self._by_run_hash: dict[tuple[str, str], tuple[Any, str, int]] = {}
+        self._closed: set[tuple[str, str, int]] = set()
+        self._seq = 0
         self._lock = threading.Lock()
 
     async def request_approval(self, view: ApprovalView) -> str:
@@ -52,29 +56,46 @@ class WebApprovalChannel:
             # task's panel.
             return "deny"
         manager, task_id = current
+        run_id = str(getattr(view, "run_id", "") or "")
         with self._lock:
-            self._owners[view.request_hash] = (manager, task_id)
-            self._closed.discard(view.request_hash)
+            self._seq += 1
+            seq = self._seq
+            self._owners[(task_id, view.request_hash)] = (manager, run_id, seq)
+            self._by_run_hash[(run_id, view.request_hash)] = (manager, task_id, seq)
         manager.publish(task_id, "approval_required", view.to_event_payload())
         # The gate calls notify_closed() with the authoritative final status
         # (approved/denied/expired/cancelled), including after a timeout or a
         # cancelled task. Do not publish a second close event here.
-        return await self._gate.wait_decision(view.request_hash)
+        return await self._gate.wait_decision(view.request_hash, run_id=run_id)
 
-    def notify_closed(self, *, request_hash: str, status: str) -> None:
+    def notify_closed(
+        self, *, request_hash: str, status: str, run_id: str = ""
+    ) -> None:
+        run_key = (str(run_id or ""), request_hash)
         with self._lock:
-            owner = self._owners.pop(request_hash, None)
-        if owner is not None:
-            self._publish_closed(owner, request_hash, status)
+            entry = self._by_run_hash.pop(run_key, None)
+            if entry is not None:
+                manager, task_id, seq = entry
+                owner = self._owners.get((task_id, request_hash))
+                if owner is not None and owner[2] == seq:
+                    self._owners.pop((task_id, request_hash), None)
+        if entry is not None:
+            manager, task_id, seq = entry
+            self._publish_closed(manager, task_id, request_hash, status, seq)
 
     def _publish_closed(
-        self, owner: tuple[Any, str], request_hash: str, status: str
+        self,
+        manager: Any,
+        task_id: str,
+        request_hash: str,
+        status: str,
+        seq: int,
     ) -> None:
-        manager, task_id = owner
+        closed_key = (task_id, request_hash, seq)
         with self._lock:
-            if request_hash in self._closed:
+            if closed_key in self._closed:
                 return
-            self._closed.add(request_hash)
+            self._closed.add(closed_key)
             # Bound the idempotency set; a long-running web process must not
             # grow it without limit.
             if len(self._closed) > 512:
@@ -99,14 +120,16 @@ class WebApprovalChannel:
         """Resolve only an approval that the named task currently owns."""
 
         with self._lock:
-            owner = self._owners.get(request_hash)
-        if owner is None or owner[1] != task_id:
+            owner = self._owners.get((task_id, request_hash))
+        if owner is None:
             return {"status": "unknown_request"}
+        _, run_id, _ = owner
         return await self._gate.resolve(
             request_hash,
             decision,
             operator=operator or getpass.getuser(),
             source="web",
+            run_id=run_id,
         )
 
 

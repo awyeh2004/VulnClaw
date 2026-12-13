@@ -1,8 +1,8 @@
 import pytest
 
 from vulnclaw.ctf_platform import (
-    CTF_TOOL_NAMES,
     CTF_READ_TOOLS,
+    CTF_TOOL_NAMES,
     ctf2_tool_schemas,
     dispatch_ctf2_tool,
 )

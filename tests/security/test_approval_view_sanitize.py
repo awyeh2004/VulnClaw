@@ -14,8 +14,6 @@ own, deliberately narrow scope (harness-owned credentials, everywhere).
 
 from __future__ import annotations
 
-import pytest
-
 from vulnclaw.agent.exec_gate import (
     GateRequest,
     get_execution_gate,
@@ -190,7 +188,6 @@ class TestMaskForApprovalCombinesLayers:
     def test_harness_own_key_masked_even_though_patterns_may_miss_it(self, monkeypatch):
         # A harness key that does not look like any credential pattern is still
         # caught by the exact-value substitution.
-        from vulnclaw.utils import sanitize_display as module
         from vulnclaw.utils import redaction
 
         monkeypatch.setattr(

@@ -81,6 +81,7 @@ def test_ocr_vision_fallback_fires_when_local_fails(
 
 
 def test_ocr_auto_prefers_local_when_it_works(fake_deepseek_config):
+    pytest.importorskip("easyocr")
     # Real easyocr on the simple image; even without stubbing HTTP, easyocr
     # wins so no network is touched.
     r = execute_ocr(MockAgent(), {"image_path": TEST_IMG, "method": "auto"})
@@ -109,7 +110,6 @@ class TestOcrThreadOffload:
     Reader double-checked lock must be a real module-level lock."""
 
     async def test_ocr_dispatch_runs_off_the_event_loop_thread(self, monkeypatch):
-        import asyncio
         import threading
 
         import vulnclaw.agent.builtin_tools as bt
@@ -143,7 +143,6 @@ class TestOcrThreadOffload:
         import vulnclaw.agent.builtin_tools as bt
 
         constructions = []
-        ready = threading.Barrier(4)
 
         class _FakeReader:
             def __init__(self, langs, gpu=True):
@@ -192,6 +191,7 @@ class TestOcrThreadOffload:
 
 
 def test_ocr_does_not_report_a_fake_confidence(fake_deepseek_config):
+    pytest.importorskip("easyocr")
     from vulnclaw.agent.tools.ocr import execute_ocr
 
     class _Agent:
@@ -229,8 +229,12 @@ def test_flag_suspicion_heuristic(text, suspect):
 
 
 def test_auto_escalates_when_the_local_read_is_a_mangled_flag(monkeypatch):
+    import sys
+    from types import SimpleNamespace
+
     from vulnclaw.agent.tools import ocr as ocr_mod
 
+    monkeypatch.setitem(sys.modules, "easyocr", SimpleNamespace())
     monkeypatch.setattr(ocr_mod, "_ocr_with_cached_reader",
                         lambda *a, **k: "flagleasyccr_ok}")
     called = {}
@@ -251,8 +255,12 @@ def test_auto_escalates_when_the_local_read_is_a_mangled_flag(monkeypatch):
 
 
 def test_auto_does_not_escalate_on_a_clean_flag_read(monkeypatch):
+    import sys
+    from types import SimpleNamespace
+
     from vulnclaw.agent.tools import ocr as ocr_mod
 
+    monkeypatch.setitem(sys.modules, "easyocr", SimpleNamespace())
     monkeypatch.setattr(ocr_mod, "_ocr_with_cached_reader",
                         lambda *a, **k: "flag{easyocr_ok}")
 

@@ -1,7 +1,9 @@
 import type { ReactNode } from "react";
 import type { TaskEvent, TaskRecord } from "../types/api";
 import { useT } from "../i18n";
+import type { PendingApproval } from "../utils/approvals";
 import { ActiveTaskBanner } from "./ActiveTaskBanner";
+import { ApprovalCard } from "./ApprovalCard";
 import { Sidebar, type NavItem } from "./Sidebar";
 import { Topbar } from "./Topbar";
 
@@ -33,6 +35,7 @@ interface AppShellProps<T extends string> {
   selectedTarget: string | null;
   activeTask: TaskRecord | null;
   latestEvent: TaskEvent | null;
+  pendingApproval?: PendingApproval | null;
   onSelectView: (view: T) => void;
   onOpenAdvanced: () => void;
   onOpenBoundary: () => void;
@@ -55,6 +58,7 @@ export function AppShell<T extends string>({
   selectedTarget,
   activeTask,
   latestEvent,
+  pendingApproval = null,
   onSelectView,
   onOpenAdvanced,
   onOpenBoundary,
@@ -107,6 +111,9 @@ export function AppShell<T extends string>({
           onOpenTarget={onOpenTarget}
           onStop={onStopTask}
         />
+        {activeTask && pendingApproval && activeView !== "advanced" && (
+          <ApprovalCard taskId={activeTask.task_id} approval={pendingApproval} />
+        )}
         <div className="view-mount">{children}</div>
       </main>
       <aside className="quick-rail" aria-label={t("shell.quick_actions")}>

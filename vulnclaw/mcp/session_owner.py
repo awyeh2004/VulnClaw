@@ -119,6 +119,21 @@ class _DeathSignalWriteStream:
         return getattr(self._inner, name)
 
 
+def _is_scope_cancellation(exc: asyncio.CancelledError) -> bool:
+    """Whether ``exc`` originated from an anyio cancel scope rather than asyncio."""
+    text = str(exc).lower()
+    return "cancel scope" in text or "cancelled via" in text
+
+
+def _retire_task_cancellations() -> None:
+    """Clear pending asyncio task cancellation counts before clean teardown."""
+    task = asyncio.current_task()
+    if task is None or not hasattr(task, "uncancel"):
+        return
+    for _depth in range(task.cancelling()):
+        task.uncancel()
+
+
 class OwnedMcpSession:
     """Run one MCP ClientSession (and its transport context) inside an owner task."""
 
@@ -202,6 +217,10 @@ class OwnedMcpSession:
             self._resolve_ready()
         except BaseException as exc:
             self._fail_ready(exc)
+            if isinstance(exc, asyncio.CancelledError) and (
+                self._stop_requested or not _is_scope_cancellation(exc)
+            ):
+                _retire_task_cancellations()
             await self._teardown(died=False, cancelled=False)
             return
         stop_wait = asyncio.ensure_future(self._stop_event.wait())
@@ -213,13 +232,21 @@ class OwnedMcpSession:
                 {stop_wait, death_wait}, return_when=asyncio.FIRST_COMPLETED
             )
             died = death_wait in done and not self._stop_requested
-        except asyncio.CancelledError:
-            # Cancellation delivered through a cancel scope of the session or
-            # its transport: this task is the scope host precisely so the
-            # caller's task never sees this delivery. A cancellation that
-            # races our own planned stop counts as the planned stop.
-            died = not self._stop_requested
-            cancelled = died
+        except asyncio.CancelledError as exc:
+            if self._stop_requested or not _is_scope_cancellation(exc):
+                # External asyncio cancellation (aclose() or event-loop teardown)
+                # rather than an internal cancel-scope crash. Retire task-level
+                # cancellation so session/transport __aexit__ completes cleanly
+                # instead of aborting mid-teardown and parking forever.
+                _retire_task_cancellations()
+                died = False
+                cancelled = False
+            else:
+                # Cancellation delivered through a cancel scope of the session or
+                # its transport: this task is the scope host precisely so the
+                # caller's task never sees this delivery.
+                died = True
+                cancelled = True
         finally:
             stop_wait.cancel()
             death_wait.cancel()

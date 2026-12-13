@@ -16,7 +16,6 @@ import asyncio
 import socket
 
 import httpx
-import pytest
 
 from vulnclaw.ctf_platform import client as ctf2_client
 from vulnclaw.gcs_platform import client as gcs_client

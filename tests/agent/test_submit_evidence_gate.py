@@ -18,8 +18,6 @@ from __future__ import annotations
 import asyncio
 from types import SimpleNamespace
 
-import pytest
-
 from vulnclaw.agent.agent_state import AgentState
 from vulnclaw.agent.submit_gate import (
     MAX_REFUSALS,

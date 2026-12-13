@@ -26,7 +26,7 @@ import json
 import re
 import socket
 import time
-from dataclasses import dataclass, field, asdict
+from dataclasses import asdict, dataclass, field
 from typing import Any, Optional
 
 # ── challenge lifecycle ─────────────────────────────────────────────────────

@@ -29,12 +29,9 @@ must NOT be filtered (real words that happen to be valid hex).
 
 from __future__ import annotations
 
-import re
-
 import pytest
 
 from vulnclaw.agent import playbook as pb
-
 
 # The exact goal shape ``cli/commands_platform.ctf2()`` builds.
 GOAL = (

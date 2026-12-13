@@ -185,7 +185,7 @@ class TestParityWithTheOldToolFace:
             assert new in PLATFORM_TOOL_NAMES, f"{old} -> {new} does not exist"
 
     def test_core_destinations_are_the_six_verbs(self):
-        destinations = {new for new in OLD_TO_NEW.values()} 
+        destinations = {new for new in OLD_TO_NEW.values()}
         core_hits = destinations & set(CORE_TOOL_NAMES)
         assert core_hits == set(CORE_TOOL_NAMES)
 

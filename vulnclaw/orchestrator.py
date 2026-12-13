@@ -151,6 +151,8 @@ async def run_agent_task(
             preview={"target": primary_target.raw},
         )
 
+    gate = None
+    gate_scope = None
     if run_context is not None:
         # Hand the agent its run directory *before* the run starts, so every
         # evidence write during the run lands inside this run and the report
@@ -166,15 +168,14 @@ async def run_agent_task(
         run_id = str(run_context.manifest.get("run_id") or "")
         if session_state is not None and run_id and not getattr(session_state, "run_id", ""):
             session_state.run_id = run_id
-        # Bind the process-wide approval gate to this run: a durable audit
-        # trail, and a generation boundary so a pending approval from an older
-        # run is expired instead of applied to this one.
+        # Bind this run's own audit sink and scope onto the shared gate without
+        # expiring pending approvals belonging to concurrent Web tasks.
         from vulnclaw.agent.exec_gate import get_execution_gate
 
         gate = get_execution_gate(getattr(agent, "config", None))
-        gate.set_generation(run_id or str(run_context.run_dir))
-        gate.set_audit_sink(
-            lambda event: run_context.append_event("approval", event)
+        gate_scope = gate.bind_run_scope(
+            run_id or str(run_context.run_dir),
+            lambda event: run_context.append_event("approval", event),
         )
 
     checkpoint = (
@@ -213,6 +214,9 @@ async def run_agent_task(
         if run_context is not None:
             mark_run_status(run_context, "failed", exit_code=1, message=str(exc))
         raise
+    finally:
+        if gate is not None and gate_scope is not None:
+            gate.unbind_run_scope(gate_scope)
 
     summary = _build_summary(
         agent=agent,

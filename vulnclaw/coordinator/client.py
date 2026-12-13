@@ -22,6 +22,7 @@ import time
 import uuid
 from pathlib import Path
 from typing import Any, Callable, Optional
+from urllib.parse import quote
 
 import httpx
 
@@ -30,7 +31,6 @@ from vulnclaw.coordinator.models import (
     ClaimOutcome,
     Round,
     default_owner,
-    flag_hash,
 )
 
 
@@ -130,7 +130,7 @@ class CoordinatorClient:
         return self._call("GET", "/stats") or {}
 
     def challenge(self, key: str) -> dict[str, Any]:
-        return self._call("GET", f"/challenges/{key}") or {}
+        return self._call("GET", f"/challenges/{quote(key, safe='')}") or {}
 
     # ── leases ─────────────────────────────────────────────────────────────
 

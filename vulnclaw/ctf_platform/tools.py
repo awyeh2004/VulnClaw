@@ -435,7 +435,6 @@ def _render_target_state(payload: dict[str, Any]) -> str:
     So the status is surfaced explicitly, and when the response is not yet usable
     the tool says what to do instead of leaving the caller to infer it.
     """
-    import json as _json
 
     data = payload.get("data") if isinstance(payload, dict) else None
     if not isinstance(data, dict):

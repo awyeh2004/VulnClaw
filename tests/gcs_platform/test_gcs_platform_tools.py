@@ -6,12 +6,13 @@ from vulnclaw.gcs_platform import (
     api_base_url,
     dispatch_gcs_tool,
 )
+from vulnclaw.gcs_platform import client as gcs_client
+
 # NOTE: gcs_tool_schemas is reached through the module
 # (`gcs_tools.gcs_tool_schemas()`) rather than imported directly, so the autouse
 # fixture below can stub the gate it consults. A `from ... import gcs_tool_schemas`
 # would bind the function object itself and bypass monkeypatching.
 from vulnclaw.gcs_platform import tools as gcs_tools
-from vulnclaw.gcs_platform import client as gcs_client
 from vulnclaw.gcs_platform.client import GCSError, _unwrap
 
 # Captured before any fixture stubs it, so gate tests can assert the REAL default.
@@ -203,7 +204,7 @@ async def test_recover_env_runs(monkeypatch):
         return {"code": "00000", "data": {}}
 
     monkeypatch.setattr(gcs_client, "recover_environment", fake_recover)
-    out = await dispatch_gcs_tool("gcs_recover_env", {"exercise_id": 1001})
+    await dispatch_gcs_tool("gcs_recover_env", {"exercise_id": 1001})
     assert calls["recovered"] == 1001
 
 

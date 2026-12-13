@@ -19,7 +19,7 @@ from __future__ import annotations
 
 import pytest
 
-from vulnclaw.agent.blackboard import Blackboard, NodeStatus, NodeType
+from vulnclaw.agent.blackboard import Blackboard
 from vulnclaw.agent.solver import (
     _is_writeup_search,
     _no_path_open_angles,
@@ -290,8 +290,7 @@ class TestOnlyAPureSearchTurnCounts:
 
     def _would_count(self, records):
         """Mirror of the loop's decision (kept tiny so drift is obvious)."""
-        from vulnclaw.agent.solver import _is_writeup_search
-        from vulnclaw.agent.solver import OBSERVATION_ONLY_TOOLS
+        from vulnclaw.agent.solver import OBSERVATION_ONLY_TOOLS, _is_writeup_search
 
         searched = [c for c in records if _is_writeup_search(c.key_args, c.tool)]
         other = [

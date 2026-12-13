@@ -8,16 +8,13 @@ or a platform submission twice.
 
 from __future__ import annotations
 
-import asyncio
 from types import SimpleNamespace
 
 import pytest
 
 from vulnclaw.agent.operation_ledger import (
     OperationLedger,
-    lookup_operation,
     normalize_operation_id,
-    remember_operation,
     reset_operation_ledger,
 )
 from vulnclaw.agent.subagent.models import SubagentContext
@@ -255,4 +252,39 @@ class TestDurability:
 
         assert len(calls) == 1
         assert "[deduplicated] true" in second["content"]
+
+    @pytest.mark.asyncio
+    async def test_subagents_in_same_run_do_not_collide_and_share_journal_safely(self, tmp_path):
+        reset_operation_ledger()
+        calls: list[tuple[str, dict]] = []
+
+        async def executor(func_name, func_args):
+            calls.append((func_name, func_args))
+            return f"ran:{func_args.get('url')}"
+
+        parent = _Agent(executor, run_dir=str(tmp_path))
+        child_a = _Agent(executor, run_dir=str(tmp_path))
+        child_a.session_state.task_id = "a-0001"
+        child_b = _Agent(executor, run_dir=str(tmp_path))
+        child_b.session_state.task_id = "a-0002"
+
+        res_p = await _execute_single(parent, _item("c1", {"url": "https://p", "operation_id": "op-1"}))
+        res_a = await _execute_single(child_a, _item("c2", {"url": "https://a", "operation_id": "op-1"}))
+        res_b = await _execute_single(child_b, _item("c3", {"url": "https://b", "operation_id": "op-1"}))
+
+        assert "[operation_id_conflict]" not in res_a["content"]
+        assert "[operation_id_conflict]" not in res_b["content"]
+        assert "https://p" in res_p["content"]
+        assert "https://a" in res_a["content"]
+        assert "https://b" in res_b["content"]
+        assert len(calls) == 3
+
+        # Reload parent first, then child_a from the SAME operations.jsonl file.
+        reset_operation_ledger()
+        replay_p = await _execute_single(parent, _item("c4", {"url": "https://p", "operation_id": "op-1"}))
+        replay_a = await _execute_single(child_a, _item("c5", {"url": "https://a", "operation_id": "op-1"}))
+        assert "[deduplicated] true" in replay_p["content"]
+        assert "[deduplicated] true" in replay_a["content"]
+        assert len(calls) == 3
+
 

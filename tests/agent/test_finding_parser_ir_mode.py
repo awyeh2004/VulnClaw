@@ -10,7 +10,6 @@ from types import SimpleNamespace
 from vulnclaw.agent.blackboard import Blackboard
 from vulnclaw.agent.context import ContextManager
 from vulnclaw.agent.finding_parser import FindingParser
-from vulnclaw.agent.runtime_state import RuntimeState
 
 
 def _ir_runtime(task_mode="ir"):

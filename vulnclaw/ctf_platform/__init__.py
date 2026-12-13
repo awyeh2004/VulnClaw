@@ -10,9 +10,9 @@ from __future__ import annotations
 from vulnclaw.ctf_platform.client import api_token, is_configured, session_token
 from vulnclaw.ctf_platform.submit_guard import SubmitGuard, get_guard, reset_guard
 from vulnclaw.ctf_platform.tools import (
+    CTF_READ_TOOLS,
     CTF_TOOL_NAMES,
     CTF_TOOL_NAMES_BY_SCHEMA,
-    CTF_READ_TOOLS,
     ctf2_tool_schemas,
     ctf2_tools_enabled,
     dispatch_ctf2_tool,

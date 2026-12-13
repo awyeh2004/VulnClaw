@@ -26,8 +26,6 @@ from __future__ import annotations
 
 import shutil
 
-import pytest
-
 from vulnclaw.agent.context import EvidenceRef, SessionState, VulnerabilityFinding
 from vulnclaw.report.generator import generate_report
 from vulnclaw.traffic.binding import bind_finding_evidence
@@ -153,7 +151,10 @@ class TestAgentCanActuallyDriveIt:
         -> report. Nothing here calls the library directly except to read the
         report back, which is the point: this is what a live run does.
         """
-        from vulnclaw.agent.builtin_tools import execute_report_finding_tool, execute_traffic_bind_tool
+        from vulnclaw.agent.builtin_tools import (
+            execute_report_finding_tool,
+            execute_traffic_bind_tool,
+        )
         from vulnclaw.traffic.tools import dispatch_traffic_tool
 
         run_dir = _run_layout(tmp_path)

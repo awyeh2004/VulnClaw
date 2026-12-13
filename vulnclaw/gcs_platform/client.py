@@ -25,9 +25,9 @@ from __future__ import annotations
 
 import asyncio
 import os
+from urllib.parse import urlparse
 
 import httpx
-from urllib.parse import urlparse
 
 DEFAULT_BASE_URL = "https://gcsis.dasctf.com"
 AGENT_PREFIX = "/slab-match/api/v1/agent"

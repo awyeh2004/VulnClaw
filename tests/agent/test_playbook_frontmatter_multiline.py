@@ -186,7 +186,7 @@ class TestTargetHashMatchesStoredRef:
             slug="autonotes-hash",
         )["slug"]
         raw = (tmp_playbooks / f"{slug}.md").read_text(encoding="utf-8")
-        ref_line = next(l for l in raw.splitlines() if l.startswith("target_ref:"))
-        hash_line = next(l for l in raw.splitlines() if l.startswith("target_hash:"))
+        ref_line = next(line for line in raw.splitlines() if line.startswith("target_ref:"))
+        hash_line = next(line for line in raw.splitlines() if line.startswith("target_hash:"))
         stored_ref = ref_line[len("target_ref:"):].strip()
         assert hash_line == f"target_hash: {pb._target_ref_hash(stored_ref)}"

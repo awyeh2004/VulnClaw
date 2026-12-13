@@ -9,8 +9,8 @@ Phase 0 scope: store + HTTP server + client. The agent-facing MCP face and the
 """
 
 from vulnclaw.coordinator.models import (
-    Claim,
     Challenge,
+    Claim,
     ClaimOutcome,
     CoordinatorError,
     Finding,

@@ -799,7 +799,7 @@ def _restore_after_local_cancellation() -> None:
     # swallowed branch re-raised CancelledError out of a path that had already
     # moved on. Retire exactly the depth observed on entry -- bounded on purpose,
     # so a cancellation arriving while we run is not absorbed.
-    for _ in range(task.cancelling()):
+    for _depth in range(task.cancelling()):
         task.uncancel()
 
 

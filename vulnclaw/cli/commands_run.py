@@ -29,11 +29,9 @@ from vulnclaw.cli._helpers import (
     TerminalStreamSink,
     _append_action_constraints,
     _append_cli_constraints_compat,
-    _generate_report_for_target,
     _inject_local_challenge_hint,
     _make_solve_event_printer,
     _print_agent_output,
-    _run_cli_orchestrated_task,
     console,
     err_console,
 )

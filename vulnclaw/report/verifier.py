@@ -22,12 +22,11 @@ from enum import Enum
 from pathlib import Path
 from typing import Any, Optional
 
-from vulnclaw.utils.subprocess_text import combine_output, run_text
-
 # 修改者: Nyaecho
 # 修改时间: 2026-07-08
 # 修改原因: 消除 V2 违规 — 叶子类型已移至 config/domain_models.py。
 from vulnclaw.config.domain_models import VulnerabilityFinding
+from vulnclaw.utils.subprocess_text import combine_output, run_text
 
 logger = logging.getLogger(__name__)
 

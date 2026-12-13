@@ -16,7 +16,6 @@ it never showed up in tests.
 
 from __future__ import annotations
 
-import locale
 import subprocess
 import sys
 import textwrap
@@ -28,6 +27,7 @@ from vulnclaw.utils.subprocess_text import (
     combine_output,
     run_text,
 )
+
 
 # A byte that is an incomplete multibyte sequence under cp936.
 def _emit_bytes(expr: str) -> str:

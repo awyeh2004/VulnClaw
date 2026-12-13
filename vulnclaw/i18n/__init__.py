@@ -8,6 +8,7 @@ import os
 from pathlib import Path
 from typing import Any, Optional
 
+
 # User language preference is persisted across sessions so an explicit
 # choice (e.g. /language zh, or "回答请用中文") survives restarts instead of
 # being forgotten. The pref file lives next to the config dir; it is a tiny

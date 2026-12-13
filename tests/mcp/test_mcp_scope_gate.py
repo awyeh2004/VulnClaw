@@ -1,6 +1,5 @@
 """Regression tests for generic MCP task-scope enforcement."""
 
-from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
 import pytest

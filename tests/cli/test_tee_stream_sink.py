@@ -127,7 +127,7 @@ def test_tool_args_are_truncated_in_the_file(tmp_path):
     sink.on_tool_call("shell_command", "x" * 2000)
     sink.close()
 
-    line = next(l for l in _read(out).splitlines() if "shell_command" in l)
+    line = next(entry for entry in _read(out).splitlines() if "shell_command" in entry)
     assert len(line) < 600
 
 

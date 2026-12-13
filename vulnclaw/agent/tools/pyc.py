@@ -38,9 +38,10 @@ def _detect_pyc_magic(raw: bytes) -> tuple[Optional[tuple[int, int, int]], bytes
     # Fast path: known magic + xdis validates the code object parses.
     magic_le = head[:4]
     try:
-        from xdis.load import load_module as _xdis_load
-        import tempfile
         import os as _os
+        import tempfile
+
+        from xdis.load import load_module as _xdis_load
 
         with tempfile.NamedTemporaryFile(suffix=".pyc", delete=False) as tf:
             tf.write(raw)
@@ -72,8 +73,8 @@ def _pyc_marshal_ok(candidate_header: bytes, raw: bytes) -> bool:
     """Cheap check: does the marshal payload parse via xdis (cross-version)?
     Local marshal can only parse the running interpreter's bytecode version, so
     we rely on xdis, which understands 3.5+ across versions."""
-    import tempfile
     import os as _os
+    import tempfile
 
     try:
         from xdis.load import load_module as _xdis_load
@@ -95,6 +96,7 @@ def _pyc_marshal_ok(candidate_header: bytes, raw: bytes) -> bool:
 
 def _pyc_disasm_via_xdis(pyc_path: str) -> str:
     import io
+
     from xdis.disasm import disco
     from xdis.load import load_module
 
@@ -108,8 +110,9 @@ def _pyc_disasm_via_xdis(pyc_path: str) -> str:
 
 
 def _pyc_decompile_via_decompyle3(pyc_path: str) -> str:
-    from decompyle3.main import decompile_file
     import io
+
+    from decompyle3.main import decompile_file
 
     out = io.StringIO()
     decompile_file(pyc_path, outstream=out)

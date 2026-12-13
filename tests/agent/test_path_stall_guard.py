@@ -17,7 +17,7 @@ from __future__ import annotations
 
 import pytest
 
-from vulnclaw.agent.blackboard import Blackboard, NodeStatus, NodeType
+from vulnclaw.agent.blackboard import Blackboard
 from vulnclaw.agent.solver import (
     _no_path_coverage_thin,
     _path_progress_fingerprint,

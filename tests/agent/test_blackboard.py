@@ -20,7 +20,6 @@ class TestRecordAnswer:
         return agent
 
     async def test_double_writes_board_fact_and_finding(self):
-        import asyncio
 
         from vulnclaw.agent.blackboard import dispatch_blackboard_tool
 
@@ -46,7 +45,6 @@ class TestRecordAnswer:
         assert "203.0.113.77" in f.evidence
 
     async def test_missing_answer_refuses(self):
-        import asyncio
 
         from vulnclaw.agent.blackboard import dispatch_blackboard_tool
 
@@ -60,7 +58,6 @@ class TestRecordAnswer:
         """Round-8 of the mock-exam series: the evidence_ref branch used to die
         with NameError (_evidence_content was a dispatch-local closure), so the
         board half survived and the findings half silently vanished."""
-        import asyncio
         from types import SimpleNamespace
 
         from vulnclaw.agent.blackboard import Blackboard, dispatch_blackboard_tool
@@ -146,7 +143,6 @@ class TestRecordAnswer:
     async def test_fullwidth_punctuation_stays_one_card(self):
         """Round-11 finding #3: NFKC folding must catch the width variants
         ('Q1：攻击者IP？' vs 'Q1:攻击者IP') or the duplicate channel reopens."""
-        import asyncio
         from types import SimpleNamespace
 
         from vulnclaw.agent.blackboard import Blackboard, dispatch_blackboard_tool
@@ -161,7 +157,7 @@ class TestRecordAnswer:
             context=SimpleNamespace(state=state),
             session_state=SimpleNamespace(target="127.0.0.1:2224"),
         )
-        half = await dispatch_blackboard_tool(
+        await dispatch_blackboard_tool(
             agent, "blackboard_record_answer",
             {"question": "Q1: 攻击者 IP 是什么？", "answer": "203.0.113.77"},
         )

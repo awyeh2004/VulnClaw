@@ -301,7 +301,6 @@ class TestRealMcpSdkSession:
 
     async def test_transport_origin_delivery_parks_owner(self, caplog):
         """传输源取消投递且 cm 退出被砍 → owner 永久盾牌停车，不空转不泄漏。"""
-        transport = FakeTransport()
         session = FakeSession()
         deaths = []
 
@@ -388,3 +387,20 @@ class TestLifecycleWiring:
         assert "srv" not in m._mcp_clients
 
         await m._stop_owned_session("missing")  # 无 owner / 无条目均为 no-op
+
+
+def test_loop_shutdown_with_open_owner_exits_cleanly_without_hanging():
+    """asyncio.run teardown cancelling an idle owner must run transport __aexit__ and exit."""
+    transport = FakeTransport()
+    session = FakeSession()
+    deaths = []
+
+    async def main():
+        owned = _make_owned(session, transport, on_death=deaths.append)
+        await owned.start(5.0)
+        # Intentionally leave `owned` open when asyncio.run tears down.
+
+    asyncio.run(main())
+    assert transport.exited, "loop teardown cancellation must still run transport cleanup"
+    assert session._exit_stack.closed
+    assert deaths == [], "loop teardown is not a transport crash"

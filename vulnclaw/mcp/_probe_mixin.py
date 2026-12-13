@@ -14,6 +14,7 @@ from typing import Any
 from urllib.parse import urlparse
 
 from vulnclaw.config.schema import MCPServerConfig
+from vulnclaw.mcp.transport_env import _resolve_transport_env
 
 try:
     from mcp import ClientSession, StdioServerParameters
@@ -205,10 +206,11 @@ class ProbeMixin:
         self, config: MCPServerConfig
     ) -> tuple[bool, str, list[dict[str, Any]]]:
         url = config.transport.url or ""
-        headers = config.transport.env or None
+        server_name = str(getattr(config, "name", "") or "mcp")
         connect_s = self._startup_timeout_seconds(config)
         read_s = self._tool_timeout_seconds(config)
         try:
+            headers = _resolve_transport_env(config.transport, server_name=server_name)
             async with streamablehttp_client(
                 url, headers=headers, timeout=connect_s, sse_read_timeout=read_s
             ) as (read_stream, write_stream, _get_session_id):
@@ -240,8 +242,10 @@ class ProbeMixin:
         self, config: MCPServerConfig
     ) -> tuple[bool, str, list[dict[str, Any]]]:
         url = config.transport.url or ""
+        server_name = str(getattr(config, "name", "") or "mcp")
         try:
-            async with sse_client(url) as (read_stream, write_stream):
+            headers = _resolve_transport_env(config.transport, server_name=server_name)
+            async with sse_client(url, headers=headers) as (read_stream, write_stream):
                 # Bounded by _run_probe's asyncio.wait_for; see _async_probe_http_server.
                 async with ClientSession(read_stream, write_stream) as session:
                     await session.initialize()
@@ -312,13 +316,14 @@ class ProbeMixin:
         self, config: MCPServerConfig
     ) -> tuple[bool, str, list[dict[str, Any]]]:
         transport = config.transport
-        server = StdioServerParameters(
-            command=transport.command or "",
-            args=transport.args or [],
-            env=transport.env,
-        )
-
+        server_name = str(getattr(config, "name", "") or "mcp")
         try:
+            env = _resolve_transport_env(transport, server_name=server_name)
+            server = StdioServerParameters(
+                command=transport.command or "",
+                args=transport.args or [],
+                env=env,
+            )
             async with stdio_client(server) as (read_stream, write_stream):
                 async with ClientSession(read_stream, write_stream) as session:
                     await session.initialize()

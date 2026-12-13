@@ -31,7 +31,6 @@ which defeats the check for the case where something really is left behind.
 from __future__ import annotations
 
 import subprocess
-import sys
 from pathlib import Path
 
 import pytest
@@ -99,7 +98,7 @@ class TestGeneratedScriptIsParseable:
     def test_every_command_is_recorded_as_a_comment(self):
         """Positive side: the approved commands ARE still visible in the script."""
         script = _collector_script("/tmp/.ir-collect-t")
-        documented = [l for l in script.splitlines() if "# approved command:" in l]
+        documented = [line for line in script.splitlines() if "# approved command:" in line]
         assert len(documented) == len(collector_commands())
 
     def test_commands_with_double_quotes_exist_in_the_set(self):

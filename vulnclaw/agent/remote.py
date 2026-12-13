@@ -273,7 +273,8 @@ def list_hosts(config: Any) -> str:
         key_file = str(_hv(h, "key_file"))
         password = str(_hv(h, "password"))
         if key_file:
-            auth = "key:" + Path(key_file).name
+            key_name = PureWindowsPath(key_file).name if "\\" in key_file else Path(key_file).name
+            auth = "key:" + key_name
         elif password:
             auth = "password"
         else:

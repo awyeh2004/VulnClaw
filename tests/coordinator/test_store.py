@@ -391,3 +391,45 @@ def test_your_own_in_progress_challenge_is_not_labelled_untouched(store):
     entry = store.suggest(limit=1, owner="alice@pc1")[0]
     assert entry["state"] == STATE_CLAIMED
     assert "already claimed by you" in entry["reason"]
+
+
+def test_second_owner_reclaim_returns_their_own_claim(store, clock):
+    alice = store.claim("ctfd:281", "alice@pc1", angle="rdc chunk parse")
+    clock.advance(5)
+    bob_first = store.claim("ctfd:281", "bob@pc2", angle="vision ocr")
+    bob_renew = store.claim("ctfd:281", "bob@pc2", angle="vision ocr")
+
+    assert bob_renew.granted is True
+    assert bob_renew.reason == "renewed"
+    assert bob_renew.claim is not None
+    assert bob_renew.claim.owner == "bob@pc2"
+    assert bob_renew.claim.lease_id == bob_first.claim.lease_id
+    assert bob_renew.claim.lease_id != alice.claim.lease_id
+
+
+def test_concurrent_same_angle_claims_allow_only_one_owner(store):
+    import threading
+
+    outcomes = []
+    barrier = threading.Barrier(2)
+
+    def worker(owner: str) -> None:
+        barrier.wait(timeout=2)
+        outcomes.append(store.claim("ctfd:281", owner, angle="rdc chunk parse"))
+
+    threads = [
+        threading.Thread(target=worker, args=("alice@pc1",)),
+        threading.Thread(target=worker, args=("bob@pc2",)),
+    ]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join(timeout=5)
+
+    assert len(outcomes) == 2
+    granted = [o for o in outcomes if o.granted]
+    refused = [o for o in outcomes if not o.granted]
+    assert len(granted) == 1
+    assert len(refused) == 1
+    assert "angle_conflict" in refused[0].reason
+

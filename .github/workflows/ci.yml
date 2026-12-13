@@ -54,6 +54,10 @@ jobs:
         working-directory: frontend
         run: npx tsc -b
 
+      - name: Frontend test
+        working-directory: frontend
+        run: npm test
+
       - name: Pytest
         if: matrix.os != 'ubuntu-latest' || matrix.python-version != '3.12'
         run: pytest -q

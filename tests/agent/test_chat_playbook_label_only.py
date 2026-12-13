@@ -20,7 +20,6 @@ from __future__ import annotations
 
 from vulnclaw.agent.playbook import operator_declared_labels
 
-
 PASTE_BODY = """执行环境：网页终端（Linux）—— 请只给【单行】命令。
 以下是第一段输出：
 $ ps -eo pid,ppid,user,etime,args --sort=start_time | tail -4

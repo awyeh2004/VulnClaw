@@ -29,6 +29,7 @@ import os
 import re
 import shutil
 from pathlib import Path
+from typing import Any
 
 #: Legacy bundle location, probed last. See the module docstring.
 _LEGACY_TOOLS_DIR = Path(r"E:\vulnclaw\tools")

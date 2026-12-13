@@ -49,7 +49,6 @@ from vulnclaw.agent.remote import (
 from vulnclaw.config.domain_models import TaskConstraints
 from vulnclaw.config.schema import SSHHostConfig, VulnClawConfig
 
-
 # ── helpers ──────────────────────────────────────────────────────────────
 
 

@@ -441,7 +441,6 @@ def _render_solution_chain(
     requests: list[ReproductionRequest],
     flags: list[str],
 ) -> list[str]:
-    lines: list[str] = []
     body: list[str] = []
     linked = [item.text for item in state.pinned_facts if "endpoint:" in item.text.lower()]
     forms = [item.text for item in state.pinned_facts if item.text.startswith("HTML ")]

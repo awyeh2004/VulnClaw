@@ -18,8 +18,8 @@ the header was not counted.
 from __future__ import annotations
 
 from vulnclaw.agent.agent_state import (
-    AgentState,
     _FAILED_PREVIEW_HEAD_RATIO,
+    AgentState,
     clip_text,
     make_evidence_preview,
 )

@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import pytest
 
+import tests.platforms.ctf2_payloads as ctf2_payloads
 from tests.platforms import ctf2_payloads as fx
 from tests.platforms.ctf2_fakes import FakeClient
 from vulnclaw.platforms import base
@@ -31,8 +32,6 @@ from vulnclaw.platforms.ctf2 import (
 )
 from vulnclaw.platforms.refs import ChallengeRef, CorpusRef, RefError
 from vulnclaw.platforms.render import render_env_info
-
-import tests.platforms.ctf2_payloads as ctf2_payloads
 
 PRACTICE_REF = ChallengeRef("ctf2", "practice", fx.PRACTICE_ID, fx.CHALLENGE_ID)
 

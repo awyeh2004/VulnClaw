@@ -5,7 +5,6 @@ from __future__ import annotations
 import pytest
 from fastapi.testclient import TestClient
 
-from vulnclaw.coordinator.models import CoordinatorError
 from vulnclaw.coordinator.server import create_app
 from vulnclaw.coordinator.store import CoordinatorStore
 

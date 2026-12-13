@@ -618,15 +618,15 @@ def append_builtin_tool_schemas(
                         "passwords_env": {
                             "type": "string",
                             "description": (
-                                "本机环境变量名，其值是用换行或逗号分隔的密码列表。"
-                                "优先使用它而不是 passwords，密码值不会回显到结果。"
+                                "本机环境变量名（必须以 TARGET_ 或 VULNCLAW_TARGET_ 开头），"
+                                "其值是用换行或逗号分隔的密码列表。优先使用它而不是 passwords，密码值不会回显到结果。"
                             ),
                         },
                         "password_env": {
                             "type": "string",
                             "description": (
-                                "本机环境变量名，其值是一个密码。适合已知密码的"
-                                "单次验证，避免把密码写进对话。"
+                                "本机环境变量名（必须以 TARGET_ 或 VULNCLAW_TARGET_ 开头），"
+                                "其值是一个密码。适合已知密码的单次验证，避免把密码写进对话。"
                             ),
                         },
                         "success_keyword": {

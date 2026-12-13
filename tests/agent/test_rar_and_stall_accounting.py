@@ -31,6 +31,12 @@ from vulnclaw.agent.tool_registry import build_tool_card
 
 
 class TestArchiveToolOnCard:
+    @pytest.fixture(autouse=True)
+    def _mock_archive_tools(self, monkeypatch):
+        import vulnclaw.agent.tool_registry as tr
+
+        monkeypatch.setattr(tr, "_detect", lambda entry: entry.get("cmd") or entry.get("name"))
+
     def test_rar_goal_offers_bsdtar(self):
         card = build_tool_card(
             "Solve challenge: 附件是 rar 压缩包，需要解压后分析", mode="ctf"
@@ -115,6 +121,12 @@ class TestAlwaysEntryIsScopedToCtf:
     `always` under `ctf` ONLY; `pentest`/`auto` stay keyword-driven, so an
     archive-related goal still gets bsdtar, and an unrelated one gets nothing.
     """
+
+    @pytest.fixture(autouse=True)
+    def _mock_archive_tools(self, monkeypatch):
+        import vulnclaw.agent.tool_registry as tr
+
+        monkeypatch.setattr(tr, "_detect", lambda entry: entry.get("cmd") or entry.get("name"))
 
     BUG_HUNT = "Test https://target.example.com for SQL injection and access control issues"
     CTF_GOAL = "Solve CTF2 challenge 'x' (category MISC, difficulty Easy)"

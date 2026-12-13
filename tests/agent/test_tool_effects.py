@@ -13,8 +13,6 @@ Three properties are pinned here:
 
 from __future__ import annotations
 
-import pytest
-
 from vulnclaw.agent.agent_state import AgentState
 from vulnclaw.agent.tool_effects import (
     EFFECTS,

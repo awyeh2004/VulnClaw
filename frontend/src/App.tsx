@@ -15,6 +15,7 @@ import { createTask, openTaskStream, stopTask } from "./api/web";
 import { useConfigQuery } from "./hooks/queries";
 import { useT, type TFunction } from "./i18n";
 import type { TaskCommand, TaskEvent, TaskOptions, TaskRecord, TaskSummary } from "./types/api";
+import { applyApprovalEvent, type PendingApproval } from "./utils/approvals";
 import { formatTaskTitle } from "./utils/taskLabels";
 
 type AppView = "home" | "risk" | "reports" | "boundary" | "history" | "settings" | "advanced";
@@ -95,6 +96,7 @@ export function App() {
   const [reportFocus, setReportFocus] = useState<ReportFocus | null>(null);
   const [settingsSection, setSettingsSection] = useState<SettingsSection>("basic");
   const [taskEvents, setTaskEvents] = useState<TaskEvent[]>([]);
+  const [pendingApprovals, setPendingApprovals] = useState<PendingApproval[]>([]);
   const [stopConfirmOpen, setStopConfirmOpen] = useState(false);
   const [toasts, setToasts] = useState<ToastItem[]>([]);
 
@@ -113,6 +115,7 @@ export function App() {
   );
 
   const latestEvent = taskEvents.length > 0 ? taskEvents[taskEvents.length - 1] : null;
+  const pendingApproval = pendingApprovals.length > 0 ? pendingApprovals[pendingApprovals.length - 1] : null;
   const hasStoppableTask = activeTask?.status === "running" || activeTask?.status === "pending";
 
   useEffect(() => {
@@ -161,9 +164,11 @@ export function App() {
   }
 
   useEffect(() => {
+    setPendingApprovals([]);
     if (!activeTask) return;
     const source = openTaskStream(activeTask.task_id, (event) => {
       setTaskEvents((prev) => [...prev.slice(-79), event]);
+      setPendingApprovals((prev) => applyApprovalEvent(prev, event));
       if (event.event === "task_completed") {
         const summary = eventSummary(event);
         setActiveTask((prev) =>
@@ -207,6 +212,7 @@ export function App() {
     setActiveTask(task);
     setSelectedTarget(task.target);
     setTaskEvents([]);
+    setPendingApprovals([]);
     pushToast("success", t("toast.task_started"), formatTaskTitle(task.command, task.target));
     return task;
   }
@@ -215,6 +221,7 @@ export function App() {
     if (!activeTask) return;
     await stopTask(activeTask.task_id);
     setActiveTask((prev) => (prev ? { ...prev, status: "stopped" } : prev));
+    setPendingApprovals([]);
     refreshTaskData(activeTask.target);
     pushToast("info", t("toast.stop_sent"), t("toast.stop_sent_copy"));
   }
@@ -301,6 +308,7 @@ export function App() {
       selectedTarget={selectedTarget}
       activeTask={activeTask}
       latestEvent={latestEvent}
+      pendingApproval={pendingApproval}
       onSelectView={handleSelectView}
       onOpenAdvanced={() => navigateToView("advanced")}
       onOpenBoundary={openBoundaryForActiveTask}
@@ -365,14 +373,17 @@ export function App() {
         <TaskConsolePage
           activeTask={activeTask}
           events={taskEvents}
+          pendingApproval={pendingApproval}
           onTaskCreated={(task) => {
             setActiveTask(task);
             setSelectedTarget(task.target);
             setTaskEvents([]);
+            setPendingApprovals([]);
             navigateToView("advanced");
           }}
           onEvent={(event) => {
             setTaskEvents((prev) => [...prev.slice(-79), event]);
+            setPendingApprovals((prev) => applyApprovalEvent(prev, event));
           }}
           onFocusTarget={(target) => {
             setSelectedTarget(target);

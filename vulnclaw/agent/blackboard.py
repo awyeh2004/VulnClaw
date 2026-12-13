@@ -19,11 +19,13 @@ from __future__ import annotations
 import json
 import math
 import re
-import unicodedata
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from enum import Enum
-from typing import Optional
+from typing import TYPE_CHECKING, Any, Optional
+
+if TYPE_CHECKING:
+    from vulnclaw.agent.agent_context import AgentContext
 
 
 class NodeType(str, Enum):
@@ -193,13 +195,13 @@ class Blackboard:
 
         hints = self.nodes_by_type(NodeType.HINT)
         if hints:
-            parts.append(f"[Hints]")
+            parts.append("[Hints]")
             for h in hints:
                 parts.append(f"  💡 {h.description}")
 
         lock = self.current_lock()
         if lock:
-            parts.append(f"[LOCK — 当前锁定的题面理解, 替换须显式更新]")
+            parts.append("[LOCK — 当前锁定的题面理解, 替换须显式更新]")
             parts.append(f"  🔒 {lock.description}")
 
         angles_open = self.open_angles()
@@ -1018,11 +1020,6 @@ def _tool_record_answer(agent: "AgentContext", bb: "Blackboard", args: dict) -> 
     state = getattr(getattr(agent, "context", None), "state", None)
     if state is not None and hasattr(state, "add_finding"):
         try:
-            from vulnclaw.config.domain_models import (
-                ANSWER_CARD_VULN_TYPE,
-                VulnerabilityFinding,
-            )
-
             # Idempotency: the self-check discipline may re-record a question
             # that is already on the sheet (mock exam 6 produced 20 cards for
             # 10 questions). Same-question re-records update nothing and just
@@ -1034,7 +1031,11 @@ def _tool_record_answer(agent: "AgentContext", bb: "Blackboard", args: dict) -> 
             # wording); any unnumbered side compares number-stripped text,
             # which is what folds "Q1: X" onto "X" — the marker used to ride
             # inside the title text and match neither leg.
-            from vulnclaw.config.domain_models import answer_cards_same_identity
+            from vulnclaw.config.domain_models import (
+                ANSWER_CARD_VULN_TYPE,
+                VulnerabilityFinding,
+                answer_cards_same_identity,
+            )
 
             existing = next(
                 (
