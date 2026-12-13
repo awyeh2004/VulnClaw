@@ -620,6 +620,7 @@ vulnclaw config set session.show_thinking false  # hide thinking process
 | `subagent.max_model_tokens_per_group` | 1000000 | Shared token ceiling for one Leader and all its leaves |
 | `session.solve_auto_report` | true | Generate a Markdown replay report when solve completes |
 | `session.solve_report_show` | true | Print the generated solve report body in the terminal |
+| `session.writeup_narrative` | true | Render a readable recap for the solve report / writeup (one extra LLM call; falls back to the deterministic layout if evidence or flag validation fails) |
 | `session.max_rounds` | 15 | Max rounds |
 | `session.output_dir` | ./vulnclaw-output | Report output directory |
 | `session.report_format` | markdown | Report format (markdown / html) |

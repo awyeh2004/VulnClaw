@@ -18,6 +18,7 @@ from urllib.parse import urlparse
 
 from vulnclaw.agent.agent_state import AgentState, clip_text, extract_flags, one_line
 from vulnclaw.i18n import _
+from vulnclaw.report.narrative import clean_final_answer
 
 _HTTP_PROBE_SECTION_RE = re.compile(
     r"^\[(?P<index>\d+)\]\s+(?P<method>[A-Z]+)\s+(?P<label>.*?)\s+"
@@ -77,8 +78,15 @@ def generate_solve_report(
     output_path: str | Path | None = None,
     *,
     report_format: str = "markdown",
+    narrative: str = "",
 ) -> Path:
-    """Write a completed solve report and return its path."""
+    """Write a completed solve report and return its path.
+
+    ``narrative`` is the readable, evidence-grounded recap produced by
+    :func:`vulnclaw.report.narrative.generate_writeup_narrative`.  It is
+    optional: the audit sections below are always rendered, and the CLI passes
+    the recap when one could be generated.
+    """
 
     if report_format.lower() not in {"markdown", "md"}:
         raise ValueError("solve reports currently support markdown only")
@@ -94,7 +102,7 @@ def generate_solve_report(
 
     output = Path(output_path)
     output.parent.mkdir(parents=True, exist_ok=True)
-    output.write_text(render_solve_report(state), encoding="utf-8")
+    output.write_text(render_solve_report(state, narrative=narrative), encoding="utf-8")
     return output
 
 
@@ -122,8 +130,15 @@ def _default_solve_report_dir() -> Path:
     return SESSIONS_DIR
 
 
-def render_solve_report(state: AgentState) -> str:
-    """Render a Markdown solve report from AgentState."""
+def render_solve_report(state: AgentState, *, narrative: str = "") -> str:
+    """Render a Markdown solve report from AgentState.
+
+    ``narrative``, when present, is rendered as a readable recap right after
+    the AI-use declaration.  The numbered sections that follow remain the
+    audit trail (exact requests, evidence ids, side effects); the recap is what
+    a human can actually read as a writeup.  Keeping both in one file means the
+    terminal output and the saved report agree.
+    """
 
     flags = extract_flags((state.final_answer or "") + "\n" + state.evidence_text())
     requests = extract_reproduction_requests(state)
@@ -165,6 +180,25 @@ def render_solve_report(state: AgentState) -> str:
             "由 Agent 自主执行工具调用并给出结论，人工负责复核与提交。",
         ]
     )
+
+    if narrative.strip():
+        lines.extend(
+            [
+                "",
+                "## 解题复盘（可读版）",
+                "",
+                "> 由本次运行记录整理；每条结论按 `[eXXX]` 引用下文证据。",
+                "",
+                narrative.strip(),
+            ]
+        )
+    else:
+        # No recap available (disabled, offline, or rejected).  The model's
+        # final answer is still the only place the run records *why* the answer
+        # is right; print it here instead of leaving only the audit dump.
+        conclusion = clean_final_answer(state.final_answer)
+        if len(conclusion) >= 80:
+            lines.extend(["", "## 解题结论（模型原文）", "", conclusion])
 
     lines.extend(["", _("report.solve.step1")])
     lines.extend(_render_solution_chain(state, sql_facts, key_requests, flags))

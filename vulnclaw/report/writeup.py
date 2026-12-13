@@ -5,12 +5,14 @@ challenge; a missing or overly terse one invalidates the team score.  The
 official template asks for the reasoning chain, the scripts the team wrote,
 and the flag — with the caveat that key steps must not be skipped.
 
-This module renders a single-challenge writeup directly from ``AgentState`` so
-the report is grounded in what the model actually did: the step chain
-(reason / observation / tool calls), the code blocks extracted from executed
-scripts, and line-numbered evidence excerpts standing in for screenshots.  It
-also renders a popup-ready evidence text with explicit line numbers so the
-operator can cross-check a claim against the exact saved evidence line.
+This module renders a single-challenge writeup from ``AgentState``.  The body
+comes from :mod:`vulnclaw.report.narrative` when a grounded recap could be
+generated; otherwise a deterministic layout is rendered from the run's own
+conclusions and key facts.  Either way the document keeps the competition
+template's team header, line-numbered evidence excerpts standing in for
+screenshots, the scripts that were actually executed, and the flag.  It also
+renders a popup-ready evidence text with explicit line numbers so the operator
+can cross-check a claim against the exact saved evidence line.
 """
 
 from __future__ import annotations
@@ -23,6 +25,7 @@ from pathlib import Path
 from typing import Any
 
 from vulnclaw.agent.agent_state import AgentState, extract_flags, one_line
+from vulnclaw.report.narrative import clean_final_answer, collect_key_facts, is_internal_reason
 
 SCRIPT_TOOLS = {"python_execute", "shell_command", "http_probe_batch"}
 
@@ -87,8 +90,14 @@ def generate_writeup(
     *,
     meta: WriteupMeta | None = None,
     output_path: str | Path | None = None,
+    narrative: str = "",
 ) -> Path:
     """Write a single-challenge writeup and return its path.
+
+    ``narrative`` is the readable body produced by
+    :func:`vulnclaw.report.narrative.generate_writeup_narrative`.  When it is
+    empty the renderer falls back to a deterministic layout built from the
+    run's own conclusions and key facts.
 
     When ``output_path`` points to an existing directory (or has no filename
     extension), a timestamped filename is generated inside it.
@@ -104,17 +113,33 @@ def generate_writeup(
         stamp = datetime.now().strftime("%Y%m%d_%H%M%S")
         output = output / f"writeup_{stamp}_{safe}.md"
     output.parent.mkdir(parents=True, exist_ok=True)
-    output.write_text(render_writeup(state, meta=meta), encoding="utf-8")
+    output.write_text(
+        render_writeup(state, meta=meta, narrative=narrative), encoding="utf-8"
+    )
     return output
 
 
-def render_writeup(state: AgentState, *, meta: WriteupMeta | None = None) -> str:
-    """Render a single-challenge writeup Markdown document."""
+def render_writeup(
+    state: AgentState,
+    *,
+    meta: WriteupMeta | None = None,
+    narrative: str = "",
+) -> str:
+    """Render a single-challenge writeup Markdown document.
+
+    The readable analysis comes before the evidence appendix.  The previous
+    layout put ``step.reason`` first, and on a real run (2026-12-02 offline
+    poisoning challenge) both recorded steps were solver bookkeeping -- "FINAL:
+    The flag is ..." and "All gate requirements satisfied: LOCK n3 set ..." --
+    while the model's actual analysis in ``final_answer`` was dropped.  That is
+    what made the document unreadable as a writeup.
+    """
     meta = meta or WriteupMeta()
     flags = extract_flags((state.final_answer or "") + "\n" + state.evidence_text())
     flag = flags[0] if flags else (state.final_answer or "").strip()[:200]
     excerpts = extract_key_excerpts(state)
     scripts = extract_scripts(state)
+    kind = " | ".join(b for b in (meta.category, meta.difficulty, meta.score) if b)
 
     lines: list[str] = [
         f"# {meta.exercise_name or '未命名题目'}",
@@ -127,33 +152,30 @@ def render_writeup(state: AgentState, *, meta: WriteupMeta | None = None) -> str
         f"- 消耗 token 数：{meta.total_tokens or '（待填写）'}",
         f"- 模型名称：{meta.model_name or '（待填写）'}",
         "",
-        "## 二、解题过程",
+        "## 二、题目信息",
+        "",
+        "| 项目 | 内容 |",
+        "| --- | --- |",
+        f"| 题目名 | {_cell(meta.exercise_name)} |",
+        f"| 类型 / 难度 / 分值 | {_cell(kind)} |",
+        f"| 目标 | {_cell(state.origin)} |",
+        f"| 题目说明 | {_cell(state.goal, 240)} |",
+        f"| Flag | {_cell(flag)} |",
+        "",
+        "## 三、解题过程",
         "",
     ]
-    if meta.category or meta.difficulty or meta.score:
-        header_bits = [b for b in (meta.category, meta.difficulty, meta.score) if b]
-        lines.append(f"> 题目类型：{' | '.join(header_bits)}")
+    body = str(narrative or "").strip()
+    if body:
+        lines.append(body)
         lines.append("")
-
-    # Step chain — the reasoning backbone of the writeup.
-    lines.extend(["### 解题步骤", ""])
-    if state.steps:
-        for step in state.steps:
-            reason = (step.reason or "(未记录理由)").strip()
-            tools = ", ".join(step.tool_calls) or "无"
-            observation = (step.observation or "").strip()
-            lines.append(f"{step.index}. {reason}")
-            lines.append(f"   - 工具调用：{tools}")
-            if observation:
-                lines.append(f"   - 观测：{observation}")
-            lines.append("")
     else:
-        lines.append("- 未记录到模型步骤。")
-        lines.append("")
+        lines.extend(_render_fallback_body(state))
 
-    # Evidence excerpts as screenshot stand-ins, each with exact line numbers.
+    # Evidence excerpts as line-numbered screenshot stand-ins.  They stay in
+    # the document for the competition template, but after the readable body.
     if excerpts:
-        lines.extend(["### 关键证据（替代截图）", ""])
+        lines.extend(["## 四、关键证据（替代截图）", ""])
         lines.append(
             "> 下列证据来自解题过程保存的原始工具输出。每条都标注了证据 ID 与"
             "行号，可在生成 writeup 时弹出的证据文本中按行号核对。"
@@ -173,12 +195,11 @@ def render_writeup(state: AgentState, *, meta: WriteupMeta | None = None) -> str
                 ]
             )
     else:
-        lines.append("- 无可用证据记录。")
-        lines.append("")
+        lines.extend(["## 四、关键证据（替代截图）", "", "- 无可用证据记录。", ""])
 
     # Scripts the agent wrote, as code blocks.
     if scripts:
-        lines.extend(["### 使用的脚本", ""])
+        lines.extend(["## 五、使用的脚本", ""])
         for block in scripts:
             title = f"{block.tool}" + (f"（{block.purpose}）" if block.purpose else "")
             lines.extend([f"#### {title}", ""])
@@ -187,23 +208,83 @@ def render_writeup(state: AgentState, *, meta: WriteupMeta | None = None) -> str
             lines.append("```")
             lines.append("")
     else:
-        lines.append("- 本题未执行脚本（或脚本未被记录）。")
-        lines.append("")
+        lines.extend(["## 五、使用的脚本", "", "- 本题未执行脚本（或脚本未被记录）。", ""])
 
     # Flag + conclusion.
-    lines.extend(["### 最终 Flag", ""])
-    lines.append(f"```text")
+    lines.extend(["## 最终 Flag", ""])
+    lines.append("```text")
     lines.append(flag or "（未获取到 flag）")
     lines.append("```")
     lines.append("")
-    lines.extend(["### 总结", ""])
+    lines.extend(["## 总结", ""])
     lines.append(
-        "以上步骤、证据与脚本共同构成完整的解题逻辑链条："
-        "从题目描述出发，逐步利用目标信息，最终提取并提交 flag。"
+        f"本题最终得到 `{flag}`。推理过程见『解题过程』，逐条证据见"
+        "『关键证据』；证据中的行号可直接回查原始输出。"
+        if flag
+        else "本次运行未提取到 flag；可用材料见『解题过程』与『关键证据』。"
     )
     lines.append("")
 
     return "\n".join(lines)
+
+
+def _render_fallback_body(state: AgentState) -> list[str]:
+    """Deterministic body used when no narrative could be generated.
+
+    It deliberately starts from the model's own conclusion (the only place a
+    run records *why* the answer is right) and treats ``step.reason`` as
+    optional: those strings are often gate bookkeeping, so unusable steps are
+    filtered instead of printed as if they were analysis.
+    """
+
+    lines: list[str] = []
+    conclusion = clean_final_answer(state.final_answer)
+    if conclusion:
+        lines.extend(["### 结论", "", conclusion, ""])
+
+    key_facts = collect_key_facts(state)
+    if key_facts:
+        lines.extend(["### 关键结论", ""])
+        lines.extend(f"- {fact}" for fact in key_facts[:12])
+        lines.append("")
+
+    steps = [
+        step
+        for step in state.steps
+        if step.reason.strip() and not is_internal_reason(step.reason)
+    ]
+    lines.extend(["### 解题步骤", ""])
+    if steps:
+        for step in steps[:40]:
+            lines.append(f"{step.index}. {one_line(step.reason, 300)}")
+            lines.append(f"   - 工具调用：{', '.join(step.tool_calls) or '无'}")
+            observation = one_line(step.observation, 300)
+            if observation:
+                lines.append(f"   - 观测：{observation}")
+            lines.append("")
+    else:
+        lines.extend(
+            [
+                "- 本次运行没有记录可读的分步理由（步骤字段是内部记账，已过滤）。",
+                "- 模型结论见上；原始工具输出见『关键证据』，可复现命令见『使用的脚本』。",
+                "",
+            ]
+        )
+    return lines
+
+
+def _cell(value: str, limit: int = 160) -> str:
+    """Render a Markdown table cell without breaking the table.
+
+    ``one_line`` clips head+tail, which put a ``...[truncated]...`` marker in
+    the middle of the 题目说明 cell.  A table cell wants a clean head-only
+    truncation instead.
+    """
+
+    text = one_line(value, 0)
+    if len(text) > limit:
+        text = text[:limit].rstrip() + "…"
+    return text.replace("|", "\\|") or "（未记录）"
 
 
 def extract_scripts(state: AgentState, *, max_blocks: int = 12) -> list[CodeBlock]:
@@ -254,37 +335,62 @@ def clip_code(code: str, *, max_lines: int = 200) -> str:
     return "\n".join(head[:max_lines]) + "\n#[代码过长，已省略]"
 
 
-def extract_key_excerpts(state: AgentState, *, max_excerpts: int = 8) -> list[EvidenceExcerpt]:
+def extract_key_excerpts(state: AgentState, *, max_excerpts: int = 6) -> list[EvidenceExcerpt]:
     """Build line-numbered evidence excerpts that stand in for screenshots.
 
     Picks evidence with a flag / non-trivial body; each excerpt is a bounded
     text window with its first/last line numbers, so the operator can locate it
-    in the popup evidence text.
+    in the popup evidence text.  Flag-bearing evidence is promoted, and
+    blackboard echoes are demoted (the readable body already carries their
+    conclusions); the appendix should show target output, not bookkeeping.
     """
-    excerpts: list[EvidenceExcerpt] = []
+    candidates: list[tuple[int, int, EvidenceExcerpt]] = []
     flags = extract_flags((state.final_answer or "") + "\n" + state.evidence_text())
-    for item in state.evidence:
+    # Evidence that shares the run's own vocabulary (trigger token, row ids,
+    # decided label) is what a reader wants to see first; length alone ranks a
+    # directory listing above the corpus dump.
+    focus_tokens = {
+        token.lower()
+        for token in re.findall(r"[A-Za-z0-9_\-]{5,}", clean_final_answer(state.final_answer))
+    }
+    for order, item in enumerate(state.evidence):
         if item.tool in SCRIPT_TOOLS and not item.content:
             continue
         raw = item.content or ""
         if not raw.strip():
             continue
-        window = _flag_window(raw, flags) if flags else _body_window(raw)
+        # Prefer the flag window, but do not drop evidence that merely lacks
+        # the flag: the corpus/dump excerpt is often the strongest proof, and
+        # the old flag-only filter hid it from the appendix.
+        window = _flag_window(raw, flags) if flags else None
+        if window is None:
+            window = _body_window(raw)
         if not window:
             continue
         text, first_line, last_line = window
-        excerpts.append(
-            EvidenceExcerpt(
-                evidence_id=item.id,
-                tool=item.tool,
-                first_line=first_line,
-                last_line=last_line,
-                text=text,
+        lowered = raw.lower()
+        score = 10 if flags and any(flag in raw for flag in flags) else 0
+        score += min(len(raw) // 500, 4)
+        score += min(sum(1 for token in focus_tokens if token in lowered), 6)
+        if item.tool.startswith("blackboard_"):
+            # Blackboard echoes carry conclusions, and the readable body
+            # already renders them; screenshots should show target output.
+            score -= 10
+        candidates.append(
+            (
+                score,
+                order,
+                EvidenceExcerpt(
+                    evidence_id=item.id,
+                    tool=item.tool,
+                    first_line=first_line,
+                    last_line=last_line,
+                    text=text,
+                ),
             )
         )
-        if len(excerpts) >= max_excerpts:
-            break
-    return excerpts
+    candidates.sort(key=lambda entry: (-entry[0], entry[1]))
+    return [entry[2] for entry in candidates[:max_excerpts]]
 
 
 def _flag_window(raw: str, flags: list[str]) -> tuple[str, int, int] | None:

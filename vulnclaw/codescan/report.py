@@ -56,7 +56,8 @@ def _finding_to_vuln_dict(f: CodeFinding) -> dict[str, Any]:
 def format_text(result: ScanResult) -> str:
     """Render a rich terminal table (or a one-line summary when empty)."""
     if not result.findings:
-        return result.summary()
+        extra = f"; L3 errors: {len(result.errors)}" if result.errors else ""
+        return result.summary() + extra
 
     from rich.console import Console
     from rich.table import Table
@@ -91,7 +92,10 @@ def format_text(result: ScanResult) -> str:
     console = Console(force_terminal=False)
     with console.capture() as capture:
         console.print(table)
-    return capture.get() + "\n" + result.summary()
+    tail = result.summary()
+    if result.errors:
+        tail += f"; L3 errors: {len(result.errors)} (see JSON/markdown output)"
+    return capture.get() + "\n" + tail
 
 
 _SEV_ORDER = {"Critical": 0, "High": 1, "Medium": 2, "Low": 3, "Info": 4}
@@ -112,6 +116,7 @@ def format_json(result: ScanResult) -> str:
             "duration_ms": round(result.duration_ms, 1),
             "layers": result.layers,
             "summary": _sanitize(result.summary()),
+            "errors": list(result.errors),
             "findings": findings_list,
         },
         ensure_ascii=False,
@@ -130,6 +135,13 @@ def format_markdown(result: ScanResult) -> str:
         f"- **Layers**: {', '.join(result.layers)}",
         "",
     ]
+    if result.errors:
+        lines.append(f"> **L3 errors ({len(result.errors)})** — results may be incomplete:")
+        for msg in result.errors[:10]:
+            lines.append(f"> - {msg}")
+        if len(result.errors) > 10:
+            lines.append(f"> - … {len(result.errors) - 10} more")
+        lines.append("")
     if not result.findings:
         lines.append("_No findings._")
         return "\n".join(lines) + "\n"

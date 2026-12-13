@@ -40,6 +40,7 @@ class ScanResult:
     findings: list[CodeFinding] = field(default_factory=list)
     duration_ms: float = 0.0
     layers: list[str] = field(default_factory=lambda: ["L1", "L2"])
+    errors: list[str] = field(default_factory=list)
 
     @property
     def severity_counts(self) -> dict[str, int]:
@@ -104,6 +105,8 @@ def _scan_lines(
         for rule in rules:
             if rule.language_hint is not None and rule.language_hint != language:
                 continue
+            if rule.language_hints is not None and language not in rule.language_hints:
+                continue
             # Rules tagged for a different layer are skipped by other layers.
             if rule.detection_layer != layer:
                 continue
@@ -163,6 +166,8 @@ def scan_code(
     *,
     layers: Iterable[str] = ("L1", "L2"),
     progress: Optional[Any] = None,
+    exclude_rules: Optional[Iterable[str]] = None,
+    min_severity: Optional[str] = None,
 ) -> ScanResult:
     """Scan a file or directory for code vulnerabilities.
 
@@ -170,10 +175,13 @@ def scan_code(
         path: file or directory to scan.
         layers: which detection layers to run ("L1", "L2", "L3").
         progress: optional callable(file_path, findings_so_far) for streaming UI.
+        exclude_rules: rule ids to drop from the result.
+        min_severity: lowest severity to keep (Critical/High/Medium/Low/Info).
     """
     start = time.perf_counter()
     layer_set = {lyr.upper() for lyr in layers}
     result = ScanResult(path=path, layers=sorted(layer_set))
+    excluded = {r.strip() for r in (exclude_rules or []) if r and r.strip()}
 
     files, skipped = _iter_source_files(path)
     result.files_skipped = skipped
@@ -202,8 +210,34 @@ def scan_code(
         if progress is not None:
             progress(file_path, len(result.findings))
 
+    result.findings = _filter_findings(result.findings, excluded, min_severity)
     result.duration_ms = (time.perf_counter() - start) * 1000.0
     return result
+
+
+_SEVERITY_RANK = {"Critical": 0, "High": 1, "Medium": 2, "Low": 3, "Info": 4}
+
+
+def _filter_findings(
+    findings: list[CodeFinding],
+    excluded: set[str],
+    min_severity: Optional[str],
+) -> list[CodeFinding]:
+    """Drop excluded rules and findings below the severity floor."""
+    floor = None
+    if min_severity:
+        norm = min_severity.strip().capitalize()
+        floor = _SEVERITY_RANK.get(norm)
+        if floor is None:
+            raise ValueError(f"unknown severity: {min_severity}")
+    out: list[CodeFinding] = []
+    for f in findings:
+        if excluded and f.rule_id in excluded:
+            continue
+        if floor is not None and _SEVERITY_RANK.get(f.severity, 99) > floor:
+            continue
+        out.append(f)
+    return out
 
 
 def scan_code_llm(
@@ -212,6 +246,10 @@ def scan_code_llm(
     findings: list[CodeFinding],
     llm_client: Any,
     progress: Optional[Any] = None,
+    errors: Optional[list[str]] = None,
+    max_files: int = 20,
+    max_chars: int = 16_000,
+    context_files: Optional[Iterable[str]] = None,
 ) -> list[CodeFinding]:
     """L3 LLM-assisted review.
 
@@ -219,18 +257,39 @@ def scan_code_llm(
     business-logic flaws, authorization gaps) that regex cannot see.
     Opt-in only: the caller must have configured an LLM provider.
 
+    Args:
+        errors: optional list collecting per-file failures. Previously failures
+            were swallowed silently, which made L3 look like "no findings".
+        max_files: cost cap on how many files are sent.
+        max_chars: per-file character cap.
+        context_files: extra files appended to every prompt so the model can
+            compare a controller against its service/impl (cross-file context).
+
     Returns the combined finding list (original + LLM findings).
     """
     if llm_client is None:
+        if errors is not None:
+            errors.append("L3 skipped: no LLM client configured")
         return findings
 
     files, _skipped = _iter_source_files(path)
     combined = list(findings)
-    for file_path in files[:20]:  # cap at 20 files for cost control
+    ctx_blocks: list[str] = []
+    for ctx_path in (context_files or []):
+        try:
+            with open(ctx_path, "r", encoding="utf-8", errors="replace") as fh:
+                ctx_blocks.append(f"### Context: {ctx_path}\n```\n{fh.read(max_chars)}\n```")
+        except OSError as exc:
+            if errors is not None:
+                errors.append(f"context {ctx_path}: {exc}")
+
+    for file_path in files[:max_files]:
         try:
             with open(file_path, "r", encoding="utf-8", errors="replace") as fh:
-                code = fh.read(16_000)
-        except OSError:
+                code = fh.read(max_chars)
+        except OSError as exc:
+            if errors is not None:
+                errors.append(f"{file_path}: {exc}")
             continue
         if not code.strip():
             continue
@@ -239,15 +298,28 @@ def scan_code_llm(
             "security issues in JSON array format with fields: rule_id, title, "
             "severity (Critical/High/Medium/Low), line, evidence, remediation, cwe. "
             "Focus on missing authorization, insecure logic, and semantic flaws. "
+            "When context files are provided, use them to judge whether the "
+            "primary file enforces tenant/ownership checks. "
             "Return only the JSON array, no prose.\n\n"
             f"File: {file_path}\n\n```\n{code}\n```"
         )
+        if ctx_blocks:
+            prompt += "\n\n" + "\n\n".join(ctx_blocks)
         try:
-            resp = llm_client.complete(prompt)  # adapter — see cli wiring
-            parsed = _parse_llm_findings(resp, file_path)
-            combined.extend(parsed)
-        except Exception:  # noqa: BLE001 — L3 must never break the scan
+            resp = llm_client.complete(prompt)
+        except Exception as exc:  # noqa: BLE001 — report, don't hide
+            if errors is not None:
+                errors.append(f"{file_path}: LLM call failed: {type(exc).__name__}: {exc}")
             continue
+        if not (resp or "").strip():
+            if errors is not None:
+                errors.append(f"{file_path}: LLM returned empty content")
+            continue
+        parsed = _parse_llm_findings(resp, file_path)
+        if not parsed and resp.strip()[:1] not in ("[", "{"):
+            if errors is not None:
+                errors.append(f"{file_path}: LLM output was not JSON (first 80 chars: {resp.strip()[:80]!r})")
+        combined.extend(parsed)
         if progress is not None:
             progress(file_path, len(combined))
     return combined
@@ -259,24 +331,66 @@ def _parse_llm_findings(raw: Any, file_path: str) -> list[CodeFinding]:
     import re
 
     text = raw if isinstance(raw, str) else str(raw)
-    m = re.search(r"\[.*\]", text, re.DOTALL)
-    if not m:
-        return []
+    text = text.strip()
+
+    # strip ```json ... ``` fences
+    fence = re.match(r"^```(?:json)?\s*(.*?)\s*```$", text, re.DOTALL | re.IGNORECASE)
+    if fence:
+        text = fence.group(1).strip()
+
+    items: Any = None
+    # 1) whole payload is JSON
     try:
-        items = json.loads(m.group(0))
+        items = json.loads(text)
     except json.JSONDecodeError:
-        return []
+        # 2) extract the outermost JSON array (brace-balanced scan)
+        start = text.find("[")
+        if start == -1:
+            # maybe an object wrapping {"findings": [...]}
+            try:
+                obj = json.loads(text[text.find("{"): text.rfind("}") + 1])
+                if isinstance(obj, dict):
+                    items = obj.get("findings") or obj.get("issues") or []
+            except Exception:
+                return []
+        else:
+            depth = 0
+            end = -1
+            for i in range(start, len(text)):
+                ch = text[i]
+                if ch == "[":
+                    depth += 1
+                elif ch == "]":
+                    depth -= 1
+                    if depth == 0:
+                        end = i + 1
+                        break
+            if end == -1:
+                return []
+            try:
+                items = json.loads(text[start:end])
+            except json.JSONDecodeError:
+                return []
+
+    # An object may wrap the array, e.g. {"findings": [...]}
+    if isinstance(items, dict):
+        items = items.get("findings") or items.get("issues") or []
+
     out: list[CodeFinding] = []
     for item in items if isinstance(items, list) else []:
         if not isinstance(item, dict):
             continue
+        # normalise severity casing to what the report expects
+        sev = str(item.get("severity", "Medium")).strip().capitalize()
+        if sev not in ("Critical", "High", "Medium", "Low", "Info"):
+            sev = "Medium"
         out.append(
             CodeFinding(
                 rule_id=str(item.get("rule_id", "llm_semantic")),
                 title=str(item.get("title", "LLM semantic finding")),
-                severity=str(item.get("severity", "Medium")),
+                severity=sev,
                 file=file_path,
-                line=int(item.get("line", 0) or 0),
+                line=_safe_int(item.get("line", 0)),
                 evidence=str(item.get("evidence", "")),
                 description=str(item.get("description", "")),
                 remediation=str(item.get("remediation", "")),
@@ -286,3 +400,10 @@ def _parse_llm_findings(raw: Any, file_path: str) -> list[CodeFinding]:
             )
         )
     return out
+
+
+def _safe_int(value: Any) -> int:
+    try:
+        return int(str(value).strip().split("-")[0].split(",")[0] or 0)
+    except (TypeError, ValueError):
+        return 0

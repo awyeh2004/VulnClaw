@@ -73,6 +73,7 @@ class L1Rule:
     cwe: str = ""
     entropy_min: float = 0.0  # >0 => require line-level shannon entropy
     language_hint: Optional[str] = None  # e.g. "python" / "js" / None=any
+    language_hints: Optional[tuple[str, ...]] = None  # multi-language allow-list
     detection_layer: str = "L1"  # layer tag stamped on findings
 
     _rx: Optional[re.Pattern[str]] = field(default=None, repr=False)
@@ -175,13 +176,43 @@ L1_RULES: list[L1Rule] = [
     ),
     L1Rule(
         "ai_hallucinated_dependency",
-        r"(import|from|require)\s+['\"]?[A-Za-z0-9_\-\.]+\.[A-Za-z]{2,}['\"]?",
-        "Low",
+        # Only quoted JS/TS imports; Java/PHP import statements are legitimate
+        # language syntax and produced ~100% noise on Java projects.
+        r"(?:import\s+(?:[^'\"]*from\s+)?['\"][^'\"]+['\"]|require\s*\(\s*['\"][^'\"]+['\"])",
+        "Info",
         "Possibly hallucinated dependency (review)",
         "AI models sometimes emit imports for packages that do not exist. "
-        "This rule flags imports that may warrant a registry check.",
+        "This rule flags JS/TS imports that may warrant a registry check.",
         "Verify the dependency exists in the registry before adding it.",
         cwe="CWE-1104",
+        language_hints=("javascript", "typescript"),
+    ),
+    # --- Java / Spring authorization smells (advisory, L1) ---
+    L1Rule(
+        "spring_permit_all",
+        r"\.permitAll\s*\(\s*\)|\.permitAll\s*\(",
+        "Medium",
+        "Spring Security permitAll() — verify path scope",
+        "A request matcher is opened to anonymous access. If the matcher covers "
+        "business endpoints (device control, exports, admin actions) rather than "
+        "swagger/login assets, this is an unauthenticated access primitive.",
+        "Restrict permitAll() to static/swagger/login paths; business endpoints "
+        "should require authentication and authorization.",
+        cwe="CWE-306",
+        language_hints=("java",),
+    ),
+    L1Rule(
+        "beanutils_mass_assignment",
+        r"BeanUtils\.copyProperties\s*\(\s*\w*(?:Form|Request|Param|Dto|Body)",
+        "Medium",
+        "Mass assignment via BeanUtils.copyProperties",
+        "Client-supplied form/request fields are copied wholesale onto a domain "
+        "entity. Fields the caller should not control (tenant id, owner id, "
+        "status, balance, price) become writable unless explicitly filtered.",
+        "Copy only allow-listed fields, or validate ownership/tenant fields "
+        "server-side after binding.",
+        cwe="CWE-915",
+        language_hints=("java",),
     ),
     # --- Unsafe configuration ---
     L1Rule(

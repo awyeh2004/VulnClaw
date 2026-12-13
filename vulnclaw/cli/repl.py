@@ -70,6 +70,43 @@ def _from_main(name: str) -> Any:
     return getattr(main, name)
 
 
+def _writeup_narrative_for(
+    agent: Any,
+    state: Any,
+    config: Any,
+    meta: Any | None = None,
+) -> str:
+    """Generate the readable recap once per completed run.
+
+    A run can emit both the solve report and the competition writeup; without
+    the cache that would be two identical LLM calls (and two waits) for the same
+    document.  The narrative does not depend on team/rank metadata (that lives
+    in the writeup header), so the first generation is reused as-is.
+    """
+
+    cached = getattr(agent, "_vulnclaw_writeup_narrative", None)
+    cached_for = getattr(agent, "_vulnclaw_writeup_narrative_state", None)
+    if isinstance(cached, str) and cached_for is state:
+        return cached
+    session = getattr(config, "session", None)
+    if session is None or getattr(session, "writeup_narrative", True):
+        # The call takes ~20s; without a line the finished run looks hung.
+        console.print(f"[dim]{_('cli.writeup_narrative_generating')}[/dim]")
+    narrative = ""
+    try:
+        from vulnclaw.report.narrative import generate_writeup_narrative
+
+        narrative = generate_writeup_narrative(state, meta=meta, config=config)
+    except Exception:  # noqa: BLE001 - a report must still be produced
+        narrative = ""
+    try:
+        setattr(agent, "_vulnclaw_writeup_narrative", narrative)
+        setattr(agent, "_vulnclaw_writeup_narrative_state", state)
+    except Exception:  # noqa: BLE001
+        pass
+    return narrative
+
+
 def _emit_solve_report_if_completed(agent: Any, config: Any) -> str:
     """Generate and optionally print the replay report for a completed solve run."""
 
@@ -82,7 +119,11 @@ def _emit_solve_report_if_completed(agent: Any, config: Any) -> str:
     try:
         from vulnclaw.report.solve_report import generate_solve_report
 
-        report_path = generate_solve_report(state)
+        # One extra best-effort LLM call: turns the run's own records into a
+        # readable recap.  It is grounded and validated inside the module; on
+        # any failure it returns "" and the audit-only report is still written.
+        narrative = _writeup_narrative_for(agent, state, config)
+        report_path = generate_solve_report(state, narrative=narrative)
         report_text = report_path.read_text(encoding="utf-8")
     except Exception as exc:
         console.print(Panel(f"{_('cli.auto_solve_report_generation_failed')}: {exc}", title="Solve Report", border_style="red"))
@@ -206,7 +247,10 @@ def _emit_competition_writeup(agent: Any, config: Any, writeup_dir: Path) -> Opt
     try:
         resolved_dir = writeup_dir if writeup_dir is not None else Path(default_writeup_dir())
         resolved_dir.mkdir(parents=True, exist_ok=True)
-        report_path = generate_writeup(state, meta=meta, output_path=resolved_dir)
+        narrative = _writeup_narrative_for(agent, state, config, meta)
+        report_path = generate_writeup(
+            state, meta=meta, output_path=resolved_dir, narrative=narrative
+        )
     except Exception as exc:
         console.print(
             Panel(f"{_('cli.auto_writeup_generation_failed')}: {exc}", title="Writeup", border_style="red")

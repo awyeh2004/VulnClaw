@@ -39,7 +39,8 @@ def code_scan(
     layer: str = typer.Option(
         "all",
         "--layer",
-        help="Detection layers: L1 (instant regex/entropy), L2 (structural), L3 (LLM, opt-in), all",
+        help="Detection layers: L1 (instant regex/entropy), L2 (structural), "
+        "L3 (LLM, opt-in; NOT included in 'all'), or a comma list like L1,L3",
     ),
     output_format: str = typer.Option(
         "text",
@@ -63,6 +64,36 @@ def code_scan(
         "--no-progress",
         help="Do not print per-file progress lines",
     ),
+    min_severity: Optional[str] = typer.Option(
+        None,
+        "--min-severity",
+        help="Keep findings at or above this severity: Critical/High/Medium/Low/Info",
+    ),
+    exclude_rule: Optional[str] = typer.Option(
+        None,
+        "--exclude-rule",
+        help="Comma-separated rule ids to drop (e.g. ai_hallucinated_dependency)",
+    ),
+    l3_max_files: int = typer.Option(
+        20,
+        "--l3-max-files",
+        help="Max files sent to the L3 LLM (cost cap)",
+    ),
+    l3_max_chars: int = typer.Option(
+        16000,
+        "--l3-max-chars",
+        help="Per-file character cap for L3",
+    ),
+    context: Optional[str] = typer.Option(
+        None,
+        "--context",
+        help="Comma-separated extra files appended to every L3 prompt (cross-file context)",
+    ),
+    l3_verbose: bool = typer.Option(
+        False,
+        "--l3-verbose",
+        help="Print L3 per-file errors (otherwise only a count is shown)",
+    ),
 ) -> None:
     """Scan local source code for vulnerabilities (like DeepSec shield scan)."""
     import os
@@ -76,6 +107,8 @@ def code_scan(
         err_console.print("[!] --layer must be one of: L1, L2, L3, all")
         raise typer.Exit(2)
 
+    excluded = [r.strip() for r in (exclude_rule or "").split(",") if r.strip()]
+
     from vulnclaw.codescan.scanner import scan_code
 
     progress_cb = None if no_progress or stream else _make_progress()
@@ -85,12 +118,40 @@ def code_scan(
     if "L3" in layer_set:
         llm_client = _resolve_llm_client()
 
-    result = scan_code(path, layers=layer_set, progress=progress_cb)
+    result = scan_code(
+        path,
+        layers=layer_set,
+        progress=progress_cb,
+        exclude_rules=excluded,
+        min_severity=min_severity,
+    )
 
     if "L3" in layer_set and llm_client is not None:
         from vulnclaw.codescan.scanner import scan_code_llm
 
-        result.findings = scan_code_llm(path, findings=result.findings, llm_client=llm_client)
+        ctx_files = [p.strip() for p in (context or "").split(",") if p.strip()]
+        result.findings = scan_code_llm(
+            path,
+            findings=result.findings,
+            llm_client=llm_client,
+            errors=result.errors,
+            max_files=l3_max_files,
+            max_chars=l3_max_chars,
+            context_files=ctx_files,
+        )
+        # L3 findings also obey --exclude-rule / --min-severity
+        from vulnclaw.codescan.scanner import _filter_findings
+
+        result.findings = _filter_findings(result.findings, set(excluded), min_severity)
+
+    if result.errors:
+        if l3_verbose:
+            for msg in result.errors:
+                err_console.print(f"[yellow]L3:[/yellow] {msg}")
+        err_console.print(
+            f"[yellow]L3 completed with {len(result.errors)} error(s); "
+            f"run with --l3-verbose for details.[/yellow]"
+        )
 
     if stream:
         from vulnclaw.codescan.stream import emit_code_scan_stream

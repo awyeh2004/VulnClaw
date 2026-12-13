@@ -227,6 +227,24 @@ $ vulnclaw --help
 | `vulnclaw plugins run <id>` | 运行插件（仅分析传入数据） | `vulnclaw plugins run builtin.web.headers --input headers.json` |
 | `vulnclaw code scan <path>` | 本地源码安全扫描（L1 正则 / L2 结构 / L3 LLM 可选） | `vulnclaw code scan ./src --format sarif` |
 
+### 本地源码扫描（code scan）
+
+```bash
+vulnclaw code scan ./src --layer L1                 # 秒级：硬编码密钥 / 危险 sink
+vulnclaw code scan ./src --layer L1,L2              # 加结构检查（SQLi/XSS/SSRF）
+vulnclaw code scan ./src --layer L3 --l3-verbose    # LLM 语义审计（授权/业务逻辑）
+```
+
+- `--min-severity High`：只看高危及以上，直接压掉低危噪声
+- `--exclude-rule a,b`：按 rule id 过滤（如 `ai_hallucinated_dependency`）
+- `--context a.java,b.java`：给 L3 附加上下文文件，用于跨文件判断越权（控制器 vs 服务层）
+- `--l3-max-files` / `--l3-max-chars`：控制 L3 的文件数与单文件截断，便于控成本
+- `all` 只包含 L1+L2；L3 是 opt-in，需显式写 `--layer L3` 或 `L1,L3`，避免默认产生 LLM 费用
+- L3 的失败会显式出现在终端提示和 JSON 的 `errors` 字段中，不再静默跳过
+
+规则层已按语言隔离：Java 的 `import` 不再误报 “hallucinated dependency”；
+新增 `spring_permit_all`（permitAll 放行业务接口）与 `beanutils_mass_assignment`（批量属性绑定）两条 Java 授权相关规则。
+
 ---
 
 ## 使用方式
@@ -596,6 +614,7 @@ vulnclaw config set session.show_thinking false # 隐藏推理过程
 | `session.context_compaction_audit_enabled` | true | 是否在持久化 AgentState 中记录压缩审计事件 |
 | `session.solve_auto_report` | true | solve 目标达成后自动生成 Markdown 复盘报告 |
 | `session.solve_report_show` | true | 自动报告生成后在终端直接打印报告正文 |
+| `session.writeup_narrative` | true | 复盘/题解生成一次可读叙事（额外一次 LLM 调用；证据与 flag 校验失败时自动退回确定性渲染） |
 | `session.max_rounds` | 15 | 最大轮数 |
 | `session.output_dir` | ./vulnclaw-output | 报告输出目录 |
 | `session.report_format` | markdown | 报告格式（markdown / html） |

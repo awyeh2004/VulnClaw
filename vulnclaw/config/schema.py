@@ -729,6 +729,15 @@ class SessionConfig(BaseModel):
         default=True,
         description="Print the generated solve replay report in the terminal after completion",
     )
+    writeup_narrative: bool = Field(
+        default=True,
+        description=(
+            "Add a readable, evidence-grounded writeup recap (one extra LLM call) "
+            "to the solve report and competition writeup. The recap is validated "
+            "against recorded evidence; when it is disabled, unavailable or "
+            "rejected, the deterministic layout is rendered instead."
+        ),
+    )
     disable_streaming: bool = Field(
         default=False,
         description=(

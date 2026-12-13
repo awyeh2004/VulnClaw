@@ -195,3 +195,76 @@ class _Capture:
 
     def flush(self) -> None:
         pass
+
+
+# ---------------------------------------------------------------------------
+# Regression: Java noise, Java authz rules, filters, L3 error surfacing
+# ---------------------------------------------------------------------------
+
+def test_java_imports_are_not_flagged(tmp_path):
+    p = tmp_path / "A.java"
+    p.write_text(
+        "import org.apache.dubbo.config.annotation.DubboReference;\n"
+        "import org.springframework.web.bind.annotation.RestController;\n",
+        encoding="utf-8",
+    )
+    result = scan_code(str(p), layers=("L1",))
+    assert not [f for f in result.findings if f.rule_id == "ai_hallucinated_dependency"]
+
+
+def test_java_permit_all_flagged(tmp_path):
+    p = tmp_path / "S.java"
+    p.write_text(
+        'http.authorizeHttpRequests(a -> a.requestMatchers("/x").permitAll());\n',
+        encoding="utf-8",
+    )
+    result = scan_code(str(p), layers=("L1",))
+    assert any(f.rule_id == "spring_permit_all" for f in result.findings)
+
+
+def test_min_severity_and_exclude_filters(tmp_path):
+    p = tmp_path / "F.java"
+    p.write_text(
+        'String password = "hunter2secret";\n'
+        'String url = "http://example.com/api";\n',
+        encoding="utf-8",
+    )
+    result = scan_code(
+        str(p),
+        layers=("L1",),
+        exclude_rules=["insecure_http"],
+        min_severity="High",
+    )
+    ids = {f.rule_id for f in result.findings}
+    assert "insecure_http" not in ids
+    assert all(f.severity != "Low" for f in result.findings)
+
+
+def test_parse_llm_findings_fenced_and_wrapped():
+    from vulnclaw.codescan.scanner import _parse_llm_findings
+
+    fenced = (
+        '```json\n[{"rule_id":"a","title":"t","severity":"HIGH",'
+        '"line":"12-14","evidence":"e","remediation":"r","cwe":"CWE-1"}]\n```'
+    )
+    out = _parse_llm_findings(fenced, "x.java")
+    assert out and out[0].severity == "High" and out[0].line == 12
+
+    wrapped = '{"findings":[{"rule_id":"b","title":"t","severity":"Medium","line":7}]}'
+    out = _parse_llm_findings(wrapped, "x.java")
+    assert out and out[0].rule_id == "b"
+
+
+def test_l3_errors_are_surfaced(tmp_path):
+    from vulnclaw.codescan.scanner import scan_code_llm
+
+    p = tmp_path / "A.java"
+    p.write_text("class A {}\n", encoding="utf-8")
+
+    class Boom:
+        def complete(self, prompt: str, **kwargs):
+            raise RuntimeError("provider down")
+
+    errors: list[str] = []
+    scan_code_llm(str(p), findings=[], llm_client=Boom(), errors=errors)
+    assert errors and "provider down" in errors[0]
