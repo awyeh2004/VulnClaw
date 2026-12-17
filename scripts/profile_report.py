@@ -25,7 +25,7 @@ REPO = Path(__file__).resolve().parent.parent
 
 def _resolve() -> dict[str, object]:
     from vulnclaw.agent.playbook import PLAYBOOKS_DIR
-    from vulnclaw.config.profile import current_profile
+    from vulnclaw.config.profile import current_profile, profile_path_pairs
     from vulnclaw.config.settings import (
         CONFIG_DIR,
         KB_DIR,
@@ -56,6 +56,18 @@ def _resolve() -> dict[str, object]:
                 "config_root is the shared default; config.yaml and skills/ are "
                 "shared with the CTF profile -- set VULNCLAW_CONFIG_DIR "
                 "to a production-specific root"
+            )
+        legacy_present = [
+            str(old)
+            for _name, old, new in profile_path_pairs(CONFIG_DIR, profile="prod")
+            if old != new and old.exists()
+        ]
+        if legacy_present:
+            warnings.append(
+                "legacy pre-isolation data exists at "
+                + ", ".join(legacy_present)
+                + "; the prod profile reads *-prod paths and will not see it -- "
+                "review and run scripts/migrate_profile_data.py --apply"
             )
     return {
         "profile": profile,

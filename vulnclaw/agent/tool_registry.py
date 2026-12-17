@@ -13,10 +13,15 @@ machine every probe failed silently, so the card just came back missing entries.
 Roots are now resolved at build time, in order:
 
 1. ``$VULNCLAW_TOOLS_DIR`` (explicit override; see .env.example)
-2. ``<CONFIG_DIR>/tools`` (where the setup wizard puts bundles)
-3. ``~/vulnclaw/tools``, then ``~/tools``
-4. the legacy ``E:\\vulnclaw\\tools`` — kept only so an existing install keeps
+2. the profile-isolated root from ``settings.tools_root()`` -- ``<CONFIG_DIR>/tools``
+   in the ctf profile, ``<CONFIG_DIR>/tools-prod`` in prod, matching where the
+   setup wizard installs bundles
+3. the pre-isolation shared ``<CONFIG_DIR>/tools``, kept as a low-priority fallback
+   so bundles installed before profile isolation stay visible in prod
+4. ``~/vulnclaw/tools``, then ``~/tools``
+5. the legacy ``E:\\vulnclaw\\tools`` — kept only so an existing install keeps
    working; set ``VULNCLAW_TOOLS_DIR`` and this can be deleted.
+6. ``<repo>/.ir-tools``, probed last.
 
 Detection also falls back to ``PATH`` (``shutil.which``) and to importable Python
 modules, so a tool installed the normal way is found without any root at all.
@@ -57,9 +62,18 @@ def _candidate_roots() -> list[Path]:
     if env:
         roots.append(Path(env).expanduser())
     try:
-        from vulnclaw.config.settings import CONFIG_DIR
+        from vulnclaw.config.settings import CONFIG_DIR, tools_root
 
-        roots.append(Path(CONFIG_DIR) / "tools")
+        root = tools_root()
+        roots.append(root)
+        # Pre-isolation installs put bundles in the shared <CONFIG_DIR>/tools, which
+        # BOTH profiles read before profile isolation. Keep it as a low-priority
+        # fallback so those installs keep working until the operator re-runs the
+        # wizard under prod or migrates explicitly. In the ctf profile this equals
+        # ``root`` and the dedupe below collapses it, leaving the root list unchanged.
+        legacy_config_tools = Path(CONFIG_DIR) / "tools"
+        if legacy_config_tools != root:
+            roots.append(legacy_config_tools)
     except Exception:
         pass
     roots.append(Path.home() / "vulnclaw" / "tools")
@@ -83,7 +97,7 @@ def _candidate_roots() -> list[Path]:
 
 
 def tools_dir() -> Path:
-    """The first tools root that exists (the legacy path when nothing else does)."""
+    """The first tools root that exists, or the last candidate root when none does."""
     for root in _candidate_roots():
         if root.is_dir():
             return root

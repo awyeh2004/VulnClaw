@@ -150,3 +150,36 @@ class TestTechFingerprint:
 
     def test_infer_tool_action_classifies_tech_fingerprint_as_recon(self):
         assert infer_tool_action("tech_fingerprint", {"url": "http://x"}) == "recon"
+
+
+@pytest.mark.asyncio
+async def test_tech_fingerprint_enforces_path_and_port_constraints():
+    from vulnclaw.agent.context import SessionState, TaskConstraints
+
+    cfg = VulnClawConfig()
+    cfg.recon = ReconConfig(http_timeout=5.0, max_concurrency=4)
+    state = SessionState(
+        target="http://app.example.com",
+        task_constraints=TaskConstraints(
+            allowed_hosts=["app.example.com"],
+            allowed_paths=["/app"],
+            allowed_ports=[80],
+        ),
+        recon_data={},
+    )
+    agent = SimpleNamespace(
+        config=cfg,
+        session_state=state,
+        runtime=SimpleNamespace(origin="http://app.example.com", blackboard=None),
+        mcp_manager=None,
+    )
+
+    blocked_path = await recon_tools.execute_tech_fingerprint(
+        agent, {"url": "http://app.example.com/secret"}
+    )
+    assert "[constraint_violation]" in blocked_path
+
+    blocked_port = await recon_tools.execute_tech_fingerprint(
+        agent, {"url": "http://app.example.com:8080/app"}
+    )
+    assert "[constraint_violation]" in blocked_port

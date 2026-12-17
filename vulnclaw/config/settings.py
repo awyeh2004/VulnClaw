@@ -81,6 +81,21 @@ PYTHON_EXECUTE_AUDIT_FILE = profile_file(CONFIG_DIR, "python_execute_audit.jsonl
 DEFAULT_OPENAI_USER_AGENT = "Mozilla/5.0"
 
 
+def tools_root() -> Path:
+    """Profile-isolated tools bundle root (``tools`` in ctf, ``tools-prod`` in prod).
+
+    The single source of truth for the directory the setup wizard installs bundles
+    into and the capability card probes (``vulnclaw/agent/tool_registry.py``). A
+    function rather than a module constant so it reads ``CONFIG_DIR`` and
+    ``VULNCLAW_PROFILE`` at call time -- same pattern as
+    ``vulnclaw/agent/playbook.py:_playbook_dir`` -- which keeps it testable with a
+    monkeypatched ``CONFIG_DIR``. It is deliberately not part of ``ensure_dirs()``:
+    creating an empty tools dir on every config load would also change
+    ``tools_dir()``'s "first existing root" result.
+    """
+    return profile_dir(CONFIG_DIR, "tools")
+
+
 def ensure_dirs() -> None:
     """Create VulnClaw config directories if they don't exist."""
     for d in [CONFIG_DIR, SESSIONS_DIR, TARGETS_DIR, RUNS_DIR, KB_DIR, SKILLS_DIR]:

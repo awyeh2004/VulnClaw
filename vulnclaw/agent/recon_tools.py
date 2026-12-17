@@ -27,7 +27,11 @@ if TYPE_CHECKING:
 
 from urllib.parse import urljoin, urlparse
 
-from vulnclaw.agent.builtin_tools import enforce_host_path_constraints
+from vulnclaw.agent.builtin_tools import (
+    enforce_host_path_constraints,
+    enforce_port_constraints,
+)
+from vulnclaw.config.url_utils import infer_port_from_url
 from vulnclaw.i18n import _
 
 # ── 内置目录字典（紧凑版；config.recon.dir_wordlist_path 可覆盖为大字典）────────
@@ -304,10 +308,27 @@ _DOMAIN_QUERY = {
 }
 
 
-def _make_client(cfg: Any):
-    import httpx
+def _make_client(
+    cfg: Any,
+    *,
+    targets: Any = None,
+    proxy: str | None = None,
+    event_hooks: dict[str, Any] | None = None,
+):
+    from vulnclaw.utils.http_client import async_http_client
 
-    return httpx.AsyncClient(verify=False, timeout=cfg.http_timeout, follow_redirects=True)
+    kwargs: dict[str, Any] = {
+        "verify": False,
+        "timeout": cfg.http_timeout,
+        "follow_redirects": True,
+    }
+    if event_hooks is not None:
+        kwargs["event_hooks"] = event_hooks
+    # ``targets`` keeps the system proxy off loopback/private targets and
+    # ``proxy`` honours an explicit operator tunnel, matching http_probe /
+    # brute_force. When both are unset this is equivalent to httpx's default
+    # ``trust_env=True`` behaviour used by the older recon tools.
+    return async_http_client(targets=targets, proxy=proxy, **kwargs)
 
 
 async def execute_space_search(agent: AgentContext, args: dict[str, Any]) -> str:
@@ -1396,13 +1417,55 @@ async def execute_tech_fingerprint(agent: AgentContext, args: dict[str, Any]) ->
     if url:
         if "://" not in url:
             url = "http://" + url
-        host = _host_of(url)
-        violation = enforce_host_path_constraints(agent, host=host, target=host)
+
+        def _check_url_scope(candidate: str) -> str | None:
+            parsed = urlparse(candidate)
+            if parsed.scheme not in {"http", "https"} or not parsed.hostname:
+                return f"[!] 无效的 http(s) URL: {candidate}"
+            host = parsed.hostname.lower()
+            path = parsed.path or "/"
+            violation = enforce_host_path_constraints(
+                agent, host=host, path=path, target=parsed.hostname
+            )
+            if violation:
+                return violation
+            port = infer_port_from_url(candidate)
+            if port is not None:
+                port_violation = enforce_port_constraints(
+                    agent, [port], target=parsed.hostname
+                )
+                if port_violation:
+                    return port_violation
+            return None
+
+        violation = _check_url_scope(url)
         if violation:
             return violation
 
+        async def _enforce_redirect_scope(request: Any) -> None:
+            scope_violation = _check_url_scope(str(request.url))
+            if scope_violation:
+                raise RuntimeError(scope_violation)
+
+        from vulnclaw.utils.http_client import resolve_egress_proxy
+
+        client_kwargs: dict[str, Any] = {
+            "targets": url,
+            "proxy": resolve_egress_proxy(getattr(agent, "config", None)),
+            "event_hooks": {"request": [_enforce_redirect_scope]},
+        }
         try:
-            async with _make_client(cfg) as client:
+            client_cm = _make_client(cfg, **client_kwargs)
+        except TypeError:
+            # Compatibility for tests/programmatic monkeypatches of
+            # ``_make_client`` that still accept only ``cfg``.
+            client_cm = _make_client(cfg)
+            hooks = getattr(client_cm, "event_hooks", None)
+            if isinstance(hooks, dict):
+                hooks.setdefault("request", []).append(_enforce_redirect_scope)
+
+        try:
+            async with client_cm as client:
                 resp = await client.get(url)
                 hdrs = {str(k): str(v) for k, v in (getattr(resp, "headers", None) or {}).items()}
                 cookies = getattr(resp, "cookies", None)
@@ -1429,6 +1492,9 @@ async def execute_tech_fingerprint(agent: AgentContext, args: dict[str, Any]) ->
 
                 async def _probe_manifest(rel: str) -> list[dict[str, str]]:
                     target_u = base + rel
+                    probe_violation = _check_url_scope(target_u)
+                    if probe_violation:
+                        return []
                     try:
                         pr = await client.get(target_u)
                     except Exception:
@@ -1473,6 +1539,8 @@ async def execute_tech_fingerprint(agent: AgentContext, args: dict[str, Any]) ->
                 for batch in probe_batches:
                     findings.extend(batch)
         except Exception as exc:
+            if "[constraint_violation]" in str(exc):
+                return str(exc)
             if not path:
                 return f"[!] tech_fingerprint failed on {url}: {exc}"
 

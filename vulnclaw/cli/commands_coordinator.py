@@ -79,6 +79,8 @@ def add(
     points: str = typer.Option("", help="分值"),
 ) -> None:
     """登记一道题（重复登记不会重置状态）。"""
+    from vulnclaw.coordinator.client import CoordinatorRequestError
+
     client = _client()
     try:
         data = client.register_challenge(
@@ -89,6 +91,9 @@ def add(
             category=category,
             points=points,
         )
+    except CoordinatorRequestError as exc:
+        err_console.print(f"[red]看板拒绝请求[/red]：{exc}")
+        raise typer.Exit(2)
     finally:
         client.close()
     if not data:
@@ -147,7 +152,7 @@ def claim(
     force: bool = typer.Option(False, help="无视角度冲突（确认要并跑同一角度时用）"),
 ) -> None:
     """认领一道题。被拒时打印占用人与其角度。"""
-    from vulnclaw.coordinator.client import CoordinatorUnavailable
+    from vulnclaw.coordinator.client import CoordinatorRequestError, CoordinatorUnavailable
 
     client = _client()
     try:
@@ -156,6 +161,9 @@ def claim(
         err_console.print(f"[red]看板不可达，拒绝开工[/red]：{exc}")
         err_console.print("[dim]这是刻意的：认领失败还开工，等于两个人的死路互相看不见[/dim]")
         raise typer.Exit(3)
+    except CoordinatorRequestError as exc:
+        err_console.print(f"[red]看板拒绝请求[/red]：{exc}")
+        raise typer.Exit(2)
     finally:
         client.close()
 
@@ -195,6 +203,8 @@ def release(
     minutes: int = typer.Option(0, help="本轮墙钟分钟"),
 ) -> None:
     """结束认领并交棒。看板不可达时会落盘，下次自动补投。"""
+    from vulnclaw.coordinator.client import CoordinatorRequestError
+
     client = _client()
     try:
         result = client.release(
@@ -209,6 +219,9 @@ def release(
             tokens=tokens,
             wall_min=minutes,
         )
+    except CoordinatorRequestError as exc:
+        err_console.print(f"[red]看板拒绝请求[/red]：{exc}")
+        raise typer.Exit(2)
     finally:
         client.close()
     if result.get("spooled"):
@@ -224,9 +237,14 @@ def flag(
     accepted: Optional[bool] = typer.Option(None, help="平台是否判正"),
 ) -> None:
     """登记 flag 的哈希，先查重再交平台。"""
+    from vulnclaw.coordinator.client import CoordinatorRequestError
+
     client = _client()
     try:
         result = client.record_finding(value, challenge_key=key, accepted=accepted)
+    except CoordinatorRequestError as exc:
+        err_console.print(f"[red]看板拒绝请求[/red]：{exc}")
+        raise typer.Exit(2)
     finally:
         client.close()
     if result.get("spooled"):

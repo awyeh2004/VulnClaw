@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import logging
 
 from vulnclaw.agent.core import AgentCore
 from vulnclaw.config.settings import load_config
@@ -18,6 +19,8 @@ from vulnclaw.web.approvals import (
 )
 from vulnclaw.web.schemas import TaskCreateRequest
 from vulnclaw.web.task_manager import WebTaskManager
+
+logger = logging.getLogger(__name__)
 
 
 def _safe_event_text(value: object, limit: int) -> str:
@@ -147,12 +150,17 @@ async def _run_task(manager: WebTaskManager, task_id: str, request: TaskCreateRe
     finally:
         if task_token is not None:
             reset_web_task(task_token)
-        if hasattr(manager, "flush"):
-            await manager.flush()
-        if hasattr(mcp_manager, "astop_all"):
-            await mcp_manager.astop_all()
-        else:
-            mcp_manager.stop_all()
+        try:
+            if hasattr(manager, "flush"):
+                try:
+                    await manager.flush()
+                except Exception as exc:  # noqa: BLE001 - cleanup must continue
+                    logger.warning("web task state flush failed: %s", exc)
+        finally:
+            if hasattr(mcp_manager, "astop_all"):
+                await mcp_manager.astop_all()
+            else:
+                mcp_manager.stop_all()
 
 
 def _build_cycle_step_callback(manager: WebTaskManager, task_id: str):

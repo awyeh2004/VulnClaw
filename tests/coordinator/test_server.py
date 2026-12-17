@@ -178,6 +178,36 @@ def test_flag_plaintext_never_appears_in_a_response(client):
     assert "cratectf{leaky}" not in repr(body)
 
 
+def test_digest_only_finding_and_accepted_update(client):
+    from vulnclaw.coordinator.models import flag_hash
+
+    digest = flag_hash("cratectf{digest_only}")
+    first = client.post(
+        "/findings",
+        json={"flag_sha256": digest, "challenge_key": "ctfd:281", "submitted_by": "alice@pc1"},
+        headers=auth(),
+    )
+    assert first.status_code == 200
+    assert first.json()["recorded"] is True
+
+    marked = client.post(
+        "/findings/accepted",
+        json={"flag_sha256": digest, "accepted": True, "challenge_key": "ctfd:281"},
+        headers=auth(),
+    )
+    assert marked.status_code == 200
+    assert marked.json()["accepted"] is True
+
+
+def test_invalid_digest_is_a_400_not_a_500(client):
+    response = client.post(
+        "/findings",
+        json={"flag_sha256": "not-a-digest", "challenge_key": "ctfd:281"},
+        headers=auth(),
+    )
+    assert response.status_code == 400
+
+
 # ── board ──────────────────────────────────────────────────────────────────
 
 

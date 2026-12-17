@@ -43,7 +43,8 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--json", action="store_true", help="Emit JSON stats")
     args = parser.parse_args(argv)
 
-    store = KnowledgeStore()
+    # ``--dry-run`` must not create KB directories or an index file.
+    store = KnowledgeStore(read_only=args.dry_run)
     stats = asyncio.run(
         sync_recent_cves_async(
             store,

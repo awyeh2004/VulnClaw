@@ -59,9 +59,10 @@ def retest_root(override: str | Path | None = None) -> Path:
     env = os.environ.get(RETEST_DIR_ENV)
     if env:
         return Path(env)
+    from vulnclaw.config.profile import profile_dir
     from vulnclaw.config.settings import CONFIG_DIR
 
-    return CONFIG_DIR / "retests"
+    return profile_dir(CONFIG_DIR, "retests")
 
 
 def _stamp(now: datetime | None = None) -> str:

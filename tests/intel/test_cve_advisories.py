@@ -208,3 +208,37 @@ class TestOsvAndGhsaIntegration:
         assert "**Source:** GHSA" in md
         assert "**Fixed versions:** 2.0.0" in md
         assert "https://github.com/org/repo/commit/1234" in md
+
+
+class TestNvdKeyHeaderIsolation:
+    @pytest.mark.asyncio
+    async def test_nvd_api_key_is_not_sent_to_osv_or_github(self, monkeypatch):
+        seen: list[tuple[str, str]] = []
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            seen.append((request.url.host or "", request.headers.get("apikey", "")))
+            url = str(request.url)
+            if "services.nvd.nist.gov" in url:
+                return httpx.Response(404, json={"message": "not indexed"})
+            if "api.osv.dev/v1/vulns/" in url:
+                return httpx.Response(200, json=OSV_VULN_SAMPLE)
+            if "api.github.com/advisories" in url:
+                return httpx.Response(200, json=GHSA_SAMPLE)
+            return httpx.Response(200, json={"items": []})
+
+        original_client = httpx.AsyncClient
+
+        def client_factory(*args, **kwargs):
+            kwargs.pop("transport", None)
+            return original_client(transport=httpx.MockTransport(handler), *args, **kwargs)
+
+        monkeypatch.setattr(cve.httpx, "AsyncClient", client_factory)
+        entry = await lookup_cve_id(
+            "CVE-2026-21858",
+            api_key="nvd-secret-key",
+            rate_limit=False,
+            with_exploits=False,
+        )
+        assert entry is not None
+        assert any(host == "services.nvd.nist.gov" and key == "nvd-secret-key" for host, key in seen)
+        assert all(key == "" for host, key in seen if host != "services.nvd.nist.gov")

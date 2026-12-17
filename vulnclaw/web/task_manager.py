@@ -238,7 +238,11 @@ class WebTaskManager:
 
     def _save_state(self) -> None:
         self._dirty = False
-        self._write_snapshot_sync(self._build_snapshot_text())
+        try:
+            self._write_snapshot_sync(self._build_snapshot_text())
+        except BaseException:
+            self._dirty = True
+            raise
 
     def _schedule_save(self, *, immediate: bool = False) -> None:
         try:
@@ -267,25 +271,73 @@ class WebTaskManager:
         if self._dirty and not loop.is_closed():
             self._ensure_flush_task(loop)
 
+    @staticmethod
+    def _consume_task_exception(task: asyncio.Task) -> None:
+        if task.done() and not task.cancelled():
+            try:
+                task.exception()  # consume; avoid "exception never retrieved"
+            except BaseException:
+                pass
+
     def _ensure_flush_task(self, loop: asyncio.AbstractEventLoop) -> None:
-        if self._flush_task is None or self._flush_task.done():
+        current = self._flush_task
+        if current is None or current.done():
+            if current is not None:
+                self._consume_task_exception(current)
             self._flush_task = loop.create_task(self._drain_flush())
 
     async def _drain_flush(self) -> None:
         while self._dirty:
             self._dirty = False
-            content = self._build_snapshot_text()
-            await asyncio.to_thread(self._write_snapshot_sync, content)
+            try:
+                content = self._build_snapshot_text()
+                await asyncio.to_thread(self._write_snapshot_sync, content)
+            except BaseException:
+                # Keep the dirty flag set so a failed write is retried and
+                # never looks like a successful persist to ``flush()``.
+                self._dirty = True
+                raise
 
     async def flush(self) -> None:
-        """Persist any pending debounced task state before shutdown or exit."""
+        """Persist any pending debounced task state before shutdown or exit.
+
+        Concurrent callers share the same flush task and a failed write is
+        retried once. Only the owner of the *current* ``_flush_task`` clears
+        the reference, so a task created by a concurrent publish is not lost.
+        """
         if self._debounce_handle is not None:
             self._debounce_handle.cancel()
             self._debounce_handle = None
-        if self._flush_task is not None and not self._flush_task.done():
-            await self._flush_task
-        if self._dirty:
-            await self._drain_flush()
+        loop = asyncio.get_running_loop()
+        last_error: BaseException | None = None
+        for _attempt in range(2):
+            task = self._flush_task
+            if task is None or task.done():
+                if task is not None:
+                    self._consume_task_exception(task)
+                    if self._flush_task is task:
+                        self._flush_task = None
+                if not self._dirty:
+                    return
+                task = loop.create_task(self._drain_flush())
+                self._flush_task = task
+            try:
+                await asyncio.shield(task)
+            except asyncio.CancelledError:
+                # Caller cancellation must not cancel the in-flight snapshot
+                # write; the task keeps ownership in ``_flush_task``.
+                raise
+            except BaseException as exc:
+                last_error = exc
+            if task.done():
+                if self._flush_task is task:
+                    self._flush_task = None
+                self._consume_task_exception(task)
+            if not self._dirty:
+                return
+        if last_error is not None:
+            raise last_error
+        raise RuntimeError("task state flush failed")
 
     def _load_state(self) -> None:
         ensure_dirs()

@@ -178,6 +178,46 @@ def test_tools_dir_override_takes_priority(monkeypatch, tmp_path):
     assert tr.tools_dir() == root
 
 
+def test_tools_root_follows_profile_and_keeps_legacy_fallback(monkeypatch, tmp_path):
+    """R1: the card must probe the same isolated root the setup wizard writes.
+
+    CTF must resolve exactly as before (a single ``tools`` root); prod probes
+    ``tools-prod`` first and keeps the pre-isolation ``tools`` as a fallback so
+    an install that has not migrated yet stays visible.
+    """
+    from vulnclaw.config import settings as settings_mod
+
+    monkeypatch.delenv("VULNCLAW_TOOLS_DIR", raising=False)
+    monkeypatch.setattr(settings_mod, "CONFIG_DIR", tmp_path)
+
+    monkeypatch.delenv("VULNCLAW_PROFILE", raising=False)
+    assert settings_mod.tools_root() == tmp_path / "tools"
+    ctf_roots = [p for p in tr._candidate_roots() if p.parent == tmp_path]
+    assert ctf_roots == [tmp_path / "tools"]
+
+    monkeypatch.setenv("VULNCLAW_PROFILE", "prod")
+    assert settings_mod.tools_root() == tmp_path / "tools-prod"
+    prod_roots = [p for p in tr._candidate_roots() if p.parent == tmp_path]
+    assert prod_roots == [tmp_path / "tools-prod", tmp_path / "tools"]
+
+
+def test_prod_wizard_bundle_is_detected_under_tools_prod(monkeypatch, tmp_path):
+    """A bundle the prod wizard installed under tools-prod must reach the card."""
+    from vulnclaw.config import settings as settings_mod
+
+    bundle = tmp_path / "tools-prod" / "sqlmap" / "sqlmap.py"
+    bundle.parent.mkdir(parents=True)
+    bundle.write_text("# sqlmap", encoding="utf-8")
+
+    monkeypatch.delenv("VULNCLAW_TOOLS_DIR", raising=False)
+    monkeypatch.setenv("VULNCLAW_PROFILE", "prod")
+    monkeypatch.setattr(settings_mod, "CONFIG_DIR", tmp_path)
+    monkeypatch.setattr(tr.shutil, "which", lambda name: None)
+
+    entry = next(e for e in tr._REGISTRY if e["name"] == "sqlmap")
+    assert str(bundle) in (tr._detect(entry) or "")
+
+
 def test_relative_detection_works_under_any_root(monkeypatch, tmp_path):
     """A bundle relocated anywhere is still found (the old entries were absolute)."""
     root = tmp_path / "bundles"

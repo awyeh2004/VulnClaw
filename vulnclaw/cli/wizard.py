@@ -25,12 +25,14 @@ from typing import Any, Optional
 from rich.console import Console
 
 from vulnclaw.config.schema import MCPServerConfig, MCPTransportConfig, VulnClawConfig
+from vulnclaw.config.profile import profile_dir, profile_file
 from vulnclaw.config.settings import (
     CONFIG_DIR,
     apply_provider_preset,
     list_providers,
     load_config,
     save_config,
+    tools_root,
 )
 from vulnclaw.config.token_provider import has_llm_credentials
 from vulnclaw.utils.subprocess_text import combine_output, run_text
@@ -39,9 +41,9 @@ MIN_JAVA_MAJOR = 17
 DEFAULT_DEBUG_PORT = 9222
 DEFAULT_BURP_SSE = "http://127.0.0.1:9876"
 BURP_SSE_PORT = 9876
-WIZARD_ENV = CONFIG_DIR / "wizard.env"
-CHROME_PROFILE = CONFIG_DIR / "chrome-debug"
-TOOLS_DIR = CONFIG_DIR / "tools"
+WIZARD_ENV = profile_file(CONFIG_DIR, "wizard.env")
+CHROME_PROFILE = profile_dir(CONFIG_DIR, "chrome-debug")
+TOOLS_DIR = tools_root()
 BURP_MCP_DIR = TOOLS_DIR / "burp-mcp"
 BURP_JAR_NAME = "burp-mcp-all.jar"
 BURP_REPO = "https://github.com/PortSwigger/mcp-server.git"

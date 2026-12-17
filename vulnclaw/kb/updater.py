@@ -339,8 +339,60 @@ async def sync_recent_cves_async(
         row for row in ghsa_recent if not row.published or row.published >= cutoff
     )
 
+    # Keep explicit ``--package`` results outside the KEV/GHSA budget: the
+    # user asked for these packages specifically, so a full recent feed must
+    # not push them out of the result slice.
+    package_collected: list[Any] = []
     for eco, pkg in packages:
         pkg_entries = await search_advisories(pkg, ecosystem=eco, max_results=10, client=client)
-        collected.extend(pkg_entries)
+        package_collected.extend(pkg_entries)
 
-    return sync_recent_cves_to_kb(store, collected[: limit * 2], dry_run=dry_run)
+    merged = collected[: max(0, limit * 2)] + package_collected
+    # Merge duplicate IDs instead of dropping later records: an explicit
+    # package advisory often carries fixed_versions/patch_urls that the KEV or
+    # GHSA feed entry for the same CVE lacks.
+    records_by_id: dict[str, dict[str, Any]] = {}
+    order: list[str] = []
+    anonymous: list[dict[str, Any]] = []
+    for item in merged:
+        rec = cve_entry_to_kb_dict(item)
+        key = str(rec.get("id") or "")
+        if not key:
+            anonymous.append(rec)
+            continue
+        if key in records_by_id:
+            records_by_id[key] = _merge_recent_records(records_by_id[key], rec)
+        else:
+            records_by_id[key] = rec
+            order.append(key)
+    deduped: list[Any] = [records_by_id[key] for key in order] + anonymous
+    return sync_recent_cves_to_kb(store, deduped, dry_run=dry_run)
+
+
+def _merge_recent_records(first: dict[str, Any], second: dict[str, Any]) -> dict[str, Any]:
+    """Merge two normalized CVE records without dropping later advisory detail."""
+    merged = dict(first)
+    for field in ("fixed_versions", "patch_urls", "references", "tags"):
+        values = list(merged.get(field) or [])
+        for value in second.get(field) or []:
+            if value and value not in values:
+                values.append(value)
+        merged[field] = values
+    for field in ("title", "affected", "published"):
+        if not str(merged.get(field) or "").strip() and str(second.get(field) or "").strip():
+            merged[field] = second[field]
+    first_desc = str(merged.get("description") or "")
+    second_desc = str(second.get("description") or "")
+    if len(second_desc) > len(first_desc):
+        merged["description"] = second_desc
+    if str(merged.get("severity") or "").lower() in ("", "unknown") and second.get("severity"):
+        merged["severity"] = second["severity"]
+    sources: list[str] = []
+    for source in (merged.get("source"), second.get("source")):
+        for part in str(source or "").split(" + "):
+            part = part.strip()
+            if part and part not in sources:
+                sources.append(part)
+    if sources:
+        merged["source"] = " + ".join(sources)
+    return merged

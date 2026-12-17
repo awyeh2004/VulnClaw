@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from contextlib import contextmanager
+from contextlib import asynccontextmanager, contextmanager
 from pathlib import Path
 
 from vulnclaw.web.auth import AuthMiddleware, attach_session_cookie, verify_token
@@ -124,7 +124,12 @@ def create_app():
             "FastAPI is not installed. Install the web extra first: pip install vulnclaw[web]"
         )
 
-    app = FastAPI(title="VulnClaw Web UI", version="0.3.8")
+    @asynccontextmanager
+    async def _lifespan(_app):
+        yield
+        await task_manager.flush()
+
+    app = FastAPI(title="VulnClaw Web UI", version="0.3.8", lifespan=_lifespan)
     app.add_middleware(SecurityHeadersMiddleware)
     app.add_middleware(AuthMiddleware)
 

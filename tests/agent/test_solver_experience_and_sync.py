@@ -233,3 +233,135 @@ class TestSolverExperienceAndSync:
         assert stats["added"] == 2
         assert store.get_entry("cve", "CVE-2026-77777") is not None
         assert store.get_entry("cve", "CVE-2026-88888") is not None
+
+
+    @pytest.mark.asyncio
+    async def test_sync_recent_cves_keeps_package_entries_when_feed_full(self, tmp_path, monkeypatch):
+        from datetime import datetime, timezone
+
+        from vulnclaw.intel import cve as cve_mod
+        from vulnclaw.intel import exploit_intel as ei
+        from vulnclaw.kb import updater as updater_mod
+
+        today = datetime.now(timezone.utc).strftime("%Y-%m-%d")
+
+        async def fake_kev(client=None):
+            return (
+                {
+                    f"CVE-2026-{10000 + i}": {
+                        "cveID": f"CVE-2026-{10000 + i}",
+                        "vendorProject": "Acme",
+                        "product": "Gateway",
+                        "vulnerabilityName": f"KEV {i}",
+                        "dateAdded": today,
+                    }
+                    for i in range(5)
+                },
+                True,
+            )
+
+        async def fake_ghsa(**kwargs):
+            return [
+                CVEEntry(
+                    cve_id=f"CVE-2026-{20000 + i}",
+                    description="recent advisory",
+                    severity="High",
+                    published=today,
+                )
+                for i in range(5)
+            ]
+
+        async def fake_adv(pkg, ecosystem="", **kwargs):
+            return [
+                CVEEntry(
+                    cve_id="CVE-2026-99999",
+                    description=f"package advisory for {pkg}",
+                    severity="High",
+                    published=today,
+                )
+            ]
+
+        monkeypatch.setattr(ei, "_fetch_kev", fake_kev)
+        monkeypatch.setattr(cve_mod, "search_ghsa", fake_ghsa)
+        monkeypatch.setattr(cve_mod, "search_advisories", fake_adv)
+        store = KnowledgeStore(store_dir=tmp_path / "kb")
+        stats = await sync_recent_cves_async(
+            store, packages=[("npm", "n8n")], limit=5
+        )
+        assert store.get_entry("cve", "CVE-2026-99999") is not None
+        assert stats["added"] == 11
+
+    def test_knowledge_store_read_only_does_not_create_kb_tree(self, tmp_path):
+        target = tmp_path / "missing-kb"
+        KnowledgeStore(store_dir=target, read_only=True)
+        assert not target.exists()
+
+
+    def test_knowledge_store_read_only_loads_existing_index_and_rejects_writes(self, tmp_path):
+        root = tmp_path / "kb"
+        writable = KnowledgeStore(store_dir=root)
+        writable.add_entry("cve", "CVE-2026-1111", {"title": "Read Only Test", "tags": ["x"]})
+
+        readonly = KnowledgeStore(store_dir=root, read_only=True)
+        assert readonly.search("Read Only", category="cve")
+        assert readonly.list_entries("cve")
+        assert readonly.get_stats()["cve"] == 1
+        with pytest.raises(PermissionError):
+            readonly.add_entry("cve", "CVE-2026-2222", {"title": "No"})
+        with pytest.raises(PermissionError):
+            readonly.delete_entry("cve", "CVE-2026-1111")
+        with pytest.raises(PermissionError):
+            readonly.rebuild_index()
+
+    @pytest.mark.asyncio
+    async def test_sync_recent_cves_merges_duplicate_package_advisory_fields(
+        self, tmp_path, monkeypatch
+    ):
+        from datetime import datetime, timezone
+
+        from vulnclaw.intel import cve as cve_mod
+        from vulnclaw.intel import exploit_intel as ei
+
+        today = datetime.now(timezone.utc).strftime("%Y-%m-%d")
+
+        async def fake_kev(client=None):
+            return (
+                {
+                    "CVE-2026-99999": {
+                        "cveID": "CVE-2026-99999",
+                        "vendorProject": "Acme",
+                        "product": "Gateway",
+                        "vulnerabilityName": "KEV entry",
+                        "dateAdded": today,
+                    }
+                },
+                True,
+            )
+
+        async def fake_ghsa(**kwargs):
+            return []
+
+        async def fake_adv(pkg, ecosystem="", **kwargs):
+            return [
+                CVEEntry(
+                    cve_id="CVE-2026-99999",
+                    description="package advisory with fixes",
+                    severity="High",
+                    published=today,
+                    fixed_versions=["2.0.0"],
+                    patch_urls=["https://example.test/patch"],
+                )
+            ]
+
+        monkeypatch.setattr(ei, "_fetch_kev", fake_kev)
+        monkeypatch.setattr(cve_mod, "search_ghsa", fake_ghsa)
+        monkeypatch.setattr(cve_mod, "search_advisories", fake_adv)
+        store = KnowledgeStore(store_dir=tmp_path / "kb")
+        stats = await sync_recent_cves_async(
+            store, packages=[("npm", "n8n")], limit=5
+        )
+        assert stats["added"] == 1
+        saved = store.get_entry("cve", "CVE-2026-99999")
+        assert saved is not None
+        assert saved["fixed_versions"] == ["2.0.0"]
+        assert saved["patch_urls"] == ["https://example.test/patch"]

@@ -1614,10 +1614,11 @@ def _lock_is_stale(info: dict[str, Any]) -> bool:
 
 
 def _solve_lock_path(target: str) -> Path:
+    from vulnclaw.config.profile import profile_dir
     from vulnclaw.config.settings import CONFIG_DIR
 
     key = hashlib.sha1((target or "").encode("utf-8")).hexdigest()[:16]
-    return CONFIG_DIR / "solve_locks" / f"{key}.lock"
+    return profile_dir(CONFIG_DIR, "solve_locks") / f"{key}.lock"
 
 
 def _acquire_solve_lock(target: str) -> Optional[dict[str, Any]]:

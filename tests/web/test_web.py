@@ -1720,3 +1720,31 @@ class TestWebAuthLoopback:
         # Exemption is exact: a look-alike path is NOT exempt for a remote client.
         look_alike = await mw.dispatch(_Req("/api/healthcheck", "203.0.113.7"), call_next)
         assert getattr(look_alike, "status_code", None) == 401
+
+
+@pytest.mark.asyncio
+async def test_web_task_manager_flush_retries_failed_write(monkeypatch, tmp_path):
+    import vulnclaw.web.task_manager as task_manager_mod
+    from vulnclaw.web.schemas import TaskCreateRequest
+
+    storage = tmp_path / "web-tasks.json"
+    monkeypatch.setattr(task_manager_mod, "WEB_TASKS_FILE", storage)
+    manager = task_manager_mod.WebTaskManager()
+    record = manager.create_task(TaskCreateRequest(command="scan", target="https://example.com"))
+
+    calls = {"n": 0}
+    original = manager._write_snapshot_sync
+
+    def flaky_write(content):
+        calls["n"] += 1
+        if calls["n"] == 1:
+            raise OSError("disk temporarily full")
+        return original(content)
+
+    monkeypatch.setattr(manager, "_write_snapshot_sync", flaky_write)
+    await manager.flush()
+    assert calls["n"] >= 2
+    assert storage.exists()
+    assert manager._dirty is False
+    assert manager._flush_task is None
+    assert manager.get_task(record.task_id) is not None

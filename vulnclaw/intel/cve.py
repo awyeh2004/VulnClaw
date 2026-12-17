@@ -507,11 +507,15 @@ def _merge_entry_lists(*lists: list[CVEEntry]) -> list[CVEEntry]:
 # ── HTTP helpers ─────────────────────────────────────────────────────────────
 
 
-def _headers(api_key: str) -> dict[str, str]:
-    headers = {
+def _base_headers() -> dict[str, str]:
+    return {
         "User-Agent": "VulnClaw/0.3 CVE-Lookup",
         "Accept": "application/json",
     }
+
+
+def _headers(api_key: str) -> dict[str, str]:
+    headers = _base_headers()
     if api_key:
         headers["apiKey"] = api_key
     return headers
@@ -525,7 +529,11 @@ async def _client_ctx(
     if client is not None:
         yield client
         return
-    async with httpx.AsyncClient(timeout=timeout, headers=_headers(api_key)) as owned:
+    # Never install the NVD API key as a client-wide default header: this
+    # client is also reused for OSV / GitHub requests in lookup_cve_id, and
+    # httpx merges default headers into every request. The NVD key is sent
+    # only on the NVD request itself via ``_headers(api_key)``.
+    async with httpx.AsyncClient(timeout=timeout, headers=_base_headers()) as owned:
         yield owned
 
 
@@ -568,7 +576,9 @@ async def search_cve(
 
     try:
         async with _client_ctx(client, timeout, api_key) as c:
-            resp = await c.get(NVD_API_BASE, params=params)
+            resp = await c.get(
+                NVD_API_BASE, params=params, headers=_headers(api_key)
+            )
             resp.raise_for_status()
             data = resp.json()
     except (httpx.HTTPError, ValueError):
@@ -815,7 +825,11 @@ async def lookup_cve_id(
     try:
         async with _client_ctx(client, timeout, api_key) as c:
             try:
-                resp = await c.get(NVD_API_BASE, params={"cveId": cve_id})
+                resp = await c.get(
+                    NVD_API_BASE,
+                    params={"cveId": cve_id},
+                    headers=_headers(api_key),
+                )
                 if resp.status_code == 200:
                     data = resp.json()
                     vulns = data.get("vulnerabilities", []) if isinstance(data, dict) else []

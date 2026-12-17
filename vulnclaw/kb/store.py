@@ -48,11 +48,22 @@ class KnowledgeStore:
     experience).
     """
 
-    def __init__(self, store_dir: Optional[Path] = None) -> None:
+    def __init__(self, store_dir: Optional[Path] = None, *, read_only: bool = False) -> None:
         self.store_dir = Path(store_dir) if store_dir else KB_DIR
         self._index: dict[str, list[dict[str, Any]]] = {}
-        self._ensure_dirs()
-        self._load_index()
+        self._read_only = bool(read_only)
+        if self._read_only:
+            # Read-only must not create dirs, locks, or index.json; still load
+            # an existing index (or scan in memory) so searches/lists work.
+            if not self._read_index_unlocked():
+                self._build_index()
+        else:
+            self._ensure_dirs()
+            self._load_index()
+
+    def _require_writable(self) -> None:
+        if self._read_only:
+            raise PermissionError("KnowledgeStore is read-only")
 
     def _ensure_dirs(self) -> None:
         """Create KB directory structure."""
@@ -250,6 +261,7 @@ class KnowledgeStore:
         Calling this repeatedly for the same ``entry_id`` never creates
         duplicate rows — updates overwrite the previous meta.
         """
+        self._require_writable()
         payload = dict(data)
         payload["id"] = entry_id
         meta = self.index_meta_for(payload, filepath, store_dir=self.store_dir)
@@ -264,6 +276,7 @@ class KnowledgeStore:
 
     def remove_index_entry(self, category: str, entry_id: str) -> bool:
         """Drop an entry from the in-memory + on-disk index. True if removed."""
+        self._require_writable()
         with _index_file_lock(self.store_dir / ".index.lock"):
             if not self._read_index_unlocked():
                 self._build_index()
@@ -283,6 +296,7 @@ class KnowledgeStore:
         Safe migration path for experience (or other) files written without
         an index update. Returns category counts after rebuild.
         """
+        self._require_writable()
         with _index_file_lock(self.store_dir / ".index.lock"):
             self._build_index()
             self._save_index_unlocked()
@@ -302,6 +316,7 @@ class KnowledgeStore:
         Index rows are upserted by id so re-adding the same entry never
         leaves duplicate rows in ``index.json``.
         """
+        self._require_writable()
         category_dir = self.store_dir / category
         category_dir.mkdir(parents=True, exist_ok=True)
 
@@ -320,6 +335,7 @@ class KnowledgeStore:
 
     def delete_entry(self, category: str, entry_id: str) -> bool:
         """Delete an entry file and its index row. True when a file was removed."""
+        self._require_writable()
         filepath = self.store_dir / category / f"{entry_id}.json"
         removed_file = False
         if filepath.exists():

@@ -71,3 +71,12 @@ def test_prod_on_the_shared_default_config_root_fails_the_strict_check(tmp_path,
     assert proc.returncode == 1
     info = json.loads(proc.stdout)
     assert any("shared with the CTF profile" in w for w in info["warnings"])
+
+
+def test_prod_with_legacy_pre_isolation_data_warns_and_fails_strict(tmp_path):
+    cfg = tmp_path / "cfg"
+    (cfg / "runs").mkdir(parents=True)
+    proc = _run(tmp_path, VULNCLAW_PROFILE="prod")
+    assert proc.returncode == 1
+    info = json.loads(proc.stdout)
+    assert any("legacy pre-isolation data" in w for w in info["warnings"])

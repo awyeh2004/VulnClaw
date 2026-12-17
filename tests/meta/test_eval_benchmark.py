@@ -113,3 +113,21 @@ def test_summarize_event_logs_and_cli_baseline_diff(tmp_path: Path, capsys):
     out = json.loads(capsys.readouterr().out)
     assert out["comparison"]["delta_pass_rate"] == 0.5
     assert out["comparison"]["regressed"] is False
+
+
+def test_summarize_event_logs_recurses_into_nested_run_dirs(tmp_path: Path):
+    nested = tmp_path / "runs" / "run-1"
+    nested.mkdir(parents=True)
+    p = nested / "bench-n8n-cve-2026-21858-t1.events.ndjson"
+    p.write_text(
+        json.dumps({"kind": "turn_metrics", "step": 1, "prompt_tokens": 10,
+                    "completion_tokens": 5, "tools_used": 0, "new_evidence": 0,
+                    "chars": 1, "printable_ratio": 1.0, "nonempty_lines": 1})
+        + "\n"
+        + json.dumps({"kind": "completed"})
+        + "\n",
+        encoding="utf-8",
+    )
+    rep = summarize_event_logs([str(tmp_path)], tasks=load_suite())
+    assert rep["total_trials"] == 1
+    assert rep["tasks"][0]["task_id"] == "bench-n8n-cve-2026-21858"

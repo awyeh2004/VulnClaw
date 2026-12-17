@@ -494,7 +494,8 @@ mcp:
       transport:
         type: stdio
         command: java
-        args: ["-jar", "~/.vulnclaw/tools/burp-mcp-all.jar", "--sse-url", "http://127.0.0.1:9876"]
+        # 用绝对路径：java 不会展开 ~。ctf 用 <CONFIG_DIR>/tools/，prod 用 <CONFIG_DIR>/tools-prod/
+        args: ["-jar", "/absolute/path/to/.vulnclaw/tools/burp-mcp-all.jar", "--sse-url", "http://127.0.0.1:9876"]
 ```
 
 </details>

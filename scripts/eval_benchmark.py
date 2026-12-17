@@ -200,14 +200,24 @@ def summarize_event_logs(
 ) -> dict[str, Any]:
     """Build multi-trial metrics from existing ``*.events.ndjson`` run logs."""
     paths: list[Path] = []
+    seen_paths: set[Path] = set()
     for pat in patterns:
         p = Path(pat)
+        candidates: list[Path]
         if p.is_dir():
-            paths.extend(sorted(p.glob("*.events.ndjson")))
+            # Event logs may be exported into nested run directories as well
+            # as directly under the supplied directory.
+            candidates = sorted(p.rglob("*.events.ndjson"))
         elif p.is_file():
-            paths.append(p)
+            candidates = [p]
         else:
-            paths.extend(Path(m) for m in sorted(glob.glob(pat)))
+            candidates = [Path(m) for m in sorted(glob.glob(pat))]
+        for candidate in candidates:
+            resolved = candidate.resolve()
+            if resolved in seen_paths:
+                continue
+            seen_paths.add(resolved)
+            paths.append(candidate)
 
     task_ids = [str(t.get("id") or "") for t in (tasks or []) if t.get("id")]
     results: list[TrialResult] = []
@@ -216,7 +226,8 @@ def summarize_event_logs(
     for log_path in paths:
         rep = replay_file(log_path)
         stem = log_path.name.removesuffix(".events.ndjson")
-        matched_id = next((tid for tid in task_ids if tid in stem), stem)
+        matches = [tid for tid in task_ids if tid in stem]
+        matched_id = max(matches, key=len) if matches else stem
         trial_num = trial_counters.get(matched_id, 0) + 1
         trial_counters[matched_id] = trial_num
         results.append(

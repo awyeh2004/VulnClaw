@@ -20,6 +20,7 @@ import pytest
 
 from vulnclaw.coordinator.client import (
     CoordinatorClient,
+    CoordinatorRequestError,
     CoordinatorUnavailable,
     Heartbeat,
     from_env,
@@ -256,4 +257,77 @@ def test_challenge_lookup_encodes_reserved_key_characters(board_url, tmp_path):
         assert detail["challenge"]["name"] == "URL Target"
     finally:
         client.close()
+
+
+
+def test_spooled_finding_never_contains_plaintext_flag(tmp_path):
+    from vulnclaw.coordinator.models import flag_hash
+
+    client = CoordinatorClient(_dead_url(), TOKEN, owner="a@b", spool_dir=tmp_path, timeout=1.0)
+    result = client.record_finding("cratectf{spool_secret}", challenge_key="ctfd:281")
+    client.close()
+    assert "spooled" in result
+    files = list(tmp_path.glob("*.json"))
+    assert len(files) == 1
+    raw_text = files[0].read_text(encoding="utf-8")
+    assert "cratectf{spool_secret}" not in raw_text
+    entry = json.loads(raw_text)
+    assert entry["payload"]["flag_sha256"] == flag_hash("cratectf{spool_secret}")
+    assert "flag" not in entry["payload"]
+
+def test_rejected_finding_is_not_spooled(tmp_path):
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(422, json={"detail": "flag field required"})
+
+    client = CoordinatorClient(
+        "http://board.test",
+        TOKEN,
+        owner="a@b",
+        spool_dir=tmp_path,
+        transport=httpx.MockTransport(handler),
+    )
+    with pytest.raises(CoordinatorRequestError):
+        client.record_finding("cratectf{x}", challenge_key="ctfd:281")
+    client.close()
+    assert list(tmp_path.glob("*.json")) == []
+
+
+def test_flush_spool_quarantines_rejected_entry_and_continues(tmp_path):
+    spool = tmp_path / "spool"
+    spool.mkdir()
+    (spool / "1-findings.json").write_text(
+        json.dumps(
+            {
+                "endpoint": "findings",
+                "payload": {"flag_sha256": "a" * 64, "challenge_key": "ctfd:281"},
+            }
+        ),
+        encoding="utf-8",
+    )
+    (spool / "2-release.json").write_text(
+        json.dumps(
+            {
+                "endpoint": "release",
+                "payload": {"key": "ctfd:281", "owner": "a@b", "state": "abandoned"},
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/findings":
+            return httpx.Response(422, json={"detail": "unsupported payload"})
+        return httpx.Response(200, json={"ok": True})
+
+    client = CoordinatorClient(
+        "http://board.test",
+        TOKEN,
+        owner="a@b",
+        spool_dir=spool,
+        transport=httpx.MockTransport(handler),
+    )
+    assert client.flush_spool() == 1
+    client.close()
+    assert list(spool.glob("*.json")) == []
+    assert (spool / "1-findings.json.rejected").exists()
 

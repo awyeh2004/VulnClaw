@@ -24,7 +24,7 @@ from pydantic import BaseModel, Field
 from vulnclaw.coordinator.models import CoordinatorError
 from vulnclaw.coordinator.store import CoordinatorStore
 
-API_VERSION = 1
+API_VERSION = 2
 
 
 # ── payloads ───────────────────────────────────────────────────────────────
@@ -87,7 +87,9 @@ class RoundIn(BaseModel):
 
 
 class FindingIn(BaseModel):
-    flag: str
+    #: New clients send only the digest; ``flag`` is kept for older clients.
+    flag: str = ""
+    flag_sha256: str = ""
     challenge_key: str
     submitted_by: str = ""
     accepted: Optional[bool] = None
@@ -194,6 +196,7 @@ def create_app(store: CoordinatorStore, *, token: str) -> FastAPI:
             challenge_key=body.challenge_key,
             submitted_by=body.submitted_by,
             accepted=body.accepted,
+            flag_sha256=body.flag_sha256,
         )
         return {
             "recorded": duplicate is None,
@@ -203,7 +206,12 @@ def create_app(store: CoordinatorStore, *, token: str) -> FastAPI:
 
     @app.post("/findings/accepted")
     def mark_accepted(body: FindingIn, _: None = Depends(guard)) -> dict[str, Any]:
-        finding = store.set_finding_accepted(body.flag, bool(body.accepted))
+        finding = _run(
+            store.set_finding_accepted,
+            body.flag,
+            bool(body.accepted),
+            flag_sha256=body.flag_sha256,
+        )
         if finding is None:
             raise HTTPException(status_code=404, detail="finding not recorded")
         return finding.to_dict()
@@ -233,9 +241,10 @@ def create_app(store: CoordinatorStore, *, token: str) -> FastAPI:
 
 
 def default_db_path() -> Path:
+    from vulnclaw.config.profile import profile_file
     from vulnclaw.config.settings import CONFIG_DIR
 
-    return CONFIG_DIR / "coordinator.db"
+    return profile_file(CONFIG_DIR, "coordinator.db")
 
 
 def token_from_env() -> str:

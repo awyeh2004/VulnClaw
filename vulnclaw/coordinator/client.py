@@ -29,8 +29,10 @@ import httpx
 from vulnclaw.coordinator.models import (
     Claim,
     ClaimOutcome,
+    CoordinatorError,
     Round,
     default_owner,
+    flag_hash,
 )
 
 
@@ -40,6 +42,15 @@ class CoordinatorUnavailable(RuntimeError):
 
 class CoordinatorAuthError(CoordinatorUnavailable):
     """The board answered, but rejected our token."""
+
+
+class CoordinatorRequestError(CoordinatorError):
+    """The board is reachable but rejected this request (permanent 4xx).
+
+    Unlike :class:`CoordinatorUnavailable` this must not be spooled: replaying
+    a malformed/unsupported request will never succeed and would block every
+    later spooled write behind it.
+    """
 
 
 class CoordinatorClient:
@@ -59,9 +70,10 @@ class CoordinatorClient:
         self.timeout = timeout
         self._transport = transport
         if spool_dir is None:
+            from vulnclaw.config.profile import profile_dir
             from vulnclaw.config.settings import CONFIG_DIR
 
-            spool_dir = CONFIG_DIR / "coordinator_spool"
+            spool_dir = profile_dir(CONFIG_DIR, "coordinator_spool")
         self.spool_dir = Path(spool_dir)
         self._client = httpx.Client(
             base_url=self.base_url,
@@ -88,7 +100,12 @@ class CoordinatorClient:
                 detail = str(response.json().get("detail", ""))
             except Exception:
                 detail = response.text[:200]
-            raise CoordinatorUnavailable(f"{method} {path} -> {response.status_code}: {detail}")
+            message = f"{method} {path} -> {response.status_code}: {detail}"
+            # 5xx / explicit retryable statuses are transport failures and may be
+            # spooled; every other 4xx is a permanent rejection of this request.
+            if response.status_code >= 500 or response.status_code in (408, 425, 429):
+                raise CoordinatorUnavailable(message)
+            raise CoordinatorRequestError(message)
         if not response.content:
             return None
         return response.json()
@@ -205,8 +222,11 @@ class CoordinatorClient:
         this?" can only be answered by the board that holds the hashes -- and the
         write is idempotent, so asking and claiming are the same call.
         """
+        cleaned = str(flag or "").strip()
+        if not cleaned:
+            raise CoordinatorError("flag must not be empty")
         payload = {
-            "flag": flag,
+            "flag_sha256": flag_hash(cleaned),
             "challenge_key": challenge_key,
             "submitted_by": self.owner,
             "accepted": accepted,
@@ -221,8 +241,21 @@ class CoordinatorClient:
 
     # ── spool ──────────────────────────────────────────────────────────────
 
+    @staticmethod
+    def _sanitize_spool_payload(endpoint: str, payload: dict[str, Any]) -> dict[str, Any]:
+        """Never persist a plaintext flag in the offline spool."""
+        if endpoint != "findings" or "flag" not in payload:
+            return payload
+        cleaned = str(payload.get("flag") or "").strip()
+        scrubbed = dict(payload)
+        scrubbed.pop("flag", None)
+        if not scrubbed.get("flag_sha256") and cleaned:
+            scrubbed["flag_sha256"] = flag_hash(cleaned)
+        return scrubbed
+
     def _spool(self, endpoint: str, payload: dict[str, Any]) -> Path:
         self.spool_dir.mkdir(parents=True, exist_ok=True)
+        payload = self._sanitize_spool_payload(endpoint, payload)
         name = f"{int(time.time())}-{uuid.uuid4().hex[:8]}-{endpoint}.json"
         path = self.spool_dir / name
         tmp = path.with_suffix(".tmp")
@@ -247,8 +280,31 @@ class CoordinatorClient:
             except Exception:
                 path.unlink(missing_ok=True)
                 continue
+            sanitized = self._sanitize_spool_payload(endpoint, payload)
+            if sanitized is not payload:
+                payload = sanitized
+                # Scrub legacy plaintext-flag spool files before any retry.
+                try:
+                    tmp = path.with_suffix(".tmp")
+                    tmp.write_text(
+                        json.dumps({"endpoint": endpoint, "payload": payload}, ensure_ascii=False),
+                        encoding="utf-8",
+                    )
+                    tmp.replace(path)
+                except OSError:
+                    pass
             try:
                 self._call("POST", f"/{endpoint}", payload)
+            except CoordinatorRequestError:
+                # The board rejected this entry permanently (bad payload or a
+                # pre-digest server). Quarantine it so it cannot head-of-line
+                # block later spooled writes; an operator can inspect/requeue.
+                rejected = path.with_name(path.name + ".rejected")
+                try:
+                    path.replace(rejected)
+                except OSError:
+                    pass
+                continue
             except CoordinatorUnavailable:
                 break
             path.unlink(missing_ok=True)

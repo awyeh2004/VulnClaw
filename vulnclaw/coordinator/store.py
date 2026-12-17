@@ -15,6 +15,7 @@ testable without a socket:
 from __future__ import annotations
 
 import json
+import re
 import sqlite3
 import threading
 import uuid
@@ -417,22 +418,40 @@ class CoordinatorStore:
 
     # ── findings ───────────────────────────────────────────────────────────
 
+    @staticmethod
+    def _resolve_flag_digest(flag: str = "", flag_sha256: str = "") -> str:
+        """Validate an explicit digest or hash a legacy plaintext flag."""
+        digest = str(flag_sha256 or "").strip().lower()
+        if digest:
+            if not re.fullmatch(r"[0-9a-f]{64}", digest):
+                raise CoordinatorError(
+                    "flag_sha256 must be a 64-character lowercase hex digest"
+                )
+            return digest
+        if not str(flag or "").strip():
+            raise CoordinatorError("flag must not be empty")
+        return flag_hash(flag)
+
     def record_finding(
         self,
-        flag: str,
+        flag: str = "",
         *,
         challenge_key: str,
         submitted_by: str = "",
         accepted: Optional[bool] = None,
+        flag_sha256: str = "",
     ) -> tuple[Finding, Optional[Finding]]:
         """Record a flag by hash. Returns ``(finding, duplicate_of)``.
 
         ``duplicate_of`` being non-``None`` means someone already submitted this
         exact flag — the caller should not spend a platform submission on it.
+
+        New clients submit only ``flag_sha256`` so the plaintext flag never
+        crosses the wire or lands in the offline spool. ``flag`` remains for
+        backward compatibility with older clients and CLI callers; both paths
+        store only the digest.
         """
-        digest = flag_hash(flag)
-        if not digest:
-            raise CoordinatorError("flag must not be empty")
+        digest = self._resolve_flag_digest(flag, flag_sha256)
         with self._lock:
             candidate = Finding(
                 flag_sha256=digest,
@@ -454,8 +473,10 @@ class CoordinatorStore:
                 )
             return candidate, None
 
-    def set_finding_accepted(self, flag: str, accepted: bool) -> Optional[Finding]:
-        digest = flag_hash(flag)
+    def set_finding_accepted(
+        self, flag: str = "", accepted: bool = False, *, flag_sha256: str = ""
+    ) -> Optional[Finding]:
+        digest = self._resolve_flag_digest(flag, flag_sha256)
         with self._lock:
             with self._conn() as conn:
                 conn.execute(
