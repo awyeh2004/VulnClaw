@@ -103,7 +103,7 @@ def test_a_work_dir_file_named_like_a_stdlib_module_cannot_break_imports(tmp_pat
     work = tmp_path / "work"
     work.mkdir()
     # The agent's own helper. Empty is enough — the shadowing is what breaks.
-    (work / "dis.py").write_text("X = 1\n", encoding="utf-8")
+    (work / "opcode.py").write_text("X = 1\n", encoding="utf-8")
 
     staged = Path(_payload_script_dir(_Agent(work)))
     result = _run(
@@ -111,7 +111,7 @@ def test_a_work_dir_file_named_like_a_stdlib_module_cannot_break_imports(tmp_pat
             """
             import sys, os
             sys.path.append(os.getcwd())
-            import pprint
+            import dis
             print("STDLIB_OK")
             """
         ),
@@ -120,7 +120,7 @@ def test_a_work_dir_file_named_like_a_stdlib_module_cannot_break_imports(tmp_pat
     )
 
     assert "STDLIB_OK" in result.stdout, result.stderr
-    assert "COMPILER_FLAG_NAMES" not in result.stderr
+    assert result.returncode == 0, result.stderr
 
 
 def test_a_literal_workdir_payload_would_have_failed_the_same_import(tmp_path):
@@ -131,14 +131,14 @@ def test_a_literal_workdir_payload_would_have_failed_the_same_import(tmp_path):
     """
     work = tmp_path / "work"
     work.mkdir()
-    (work / "dis.py").write_text("X = 1\n", encoding="utf-8")
+    (work / "opcode.py").write_text("X = 1\n", encoding="utf-8")
 
     result = _run(
         textwrap.dedent(
             """
             import sys, os
             sys.path.append(os.getcwd())
-            import pprint
+            import dis
             print("STDLIB_OK")
             """
         ),
@@ -146,7 +146,8 @@ def test_a_literal_workdir_payload_would_have_failed_the_same_import(tmp_path):
         script_dir=work,
     )
 
-    assert "STDLIB_OK" not in result.stdout or "COMPILER_FLAG_NAMES" in result.stderr
+    assert result.returncode != 0
+    assert "STDLIB_OK" not in result.stdout
 
 
 def test_cwd_stays_importable_for_model_written_helpers(tmp_path):

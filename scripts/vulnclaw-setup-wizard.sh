@@ -245,6 +245,13 @@ PY
     VC_CONFIG_DIR="${HOME:-${USERPROFILE:-}}/.vulnclaw"
   fi
   VC_CONFIG_DIR="${VC_CONFIG_DIR//\\//}"
+  if command -v cygpath >/dev/null 2>&1; then
+    VC_CONFIG_DIR="$(cygpath -m "$VC_CONFIG_DIR")"
+  elif [[ "${OSTYPE:-}" == msys* || "${OSTYPE:-}" == cygwin* ]] && [[ "$VC_CONFIG_DIR" =~ ^/([a-zA-Z])(/.*)?$ ]]; then
+    local _drive
+    _drive="$(printf '%s' "${BASH_REMATCH[1]}" | tr '[:lower:]' '[:upper:]')"
+    VC_CONFIG_DIR="${_drive}:${BASH_REMATCH[2]:-}"
+  fi
   local profile_norm
   profile_norm="$(printf '%s' "${VULNCLAW_PROFILE:-}" | tr '[:upper:]' '[:lower:]' | sed 's/^[[:space:]]*//;s/[[:space:]]*$//')"
   if [[ "$profile_norm" == "prod" ]]; then
