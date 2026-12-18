@@ -137,6 +137,20 @@ class TestMechanicalBoundary:
         ) in reviewed
         assert all(s["line"] > 0 for s in report["reviewed_sites"])
 
+    def test_call_invariant_preserves_empty_lists_for_python313_plus(self):
+        """Canonical AST dumper must keep empty keywords=[]/args=[] like Python 3.10-3.12."""
+        import ast
+
+        from scripts.verify_execution_boundary import _call_invariant, _dump_ast_canonical
+
+        call = ast.parse("os.system('cls')").body[0].value
+        assert isinstance(call, ast.Call)
+        assert (
+            _dump_ast_canonical(call)
+            == "Call(Attribute(Name('os', Load()), 'system', Load()), [Constant('cls')], [])"
+        )
+        assert _call_invariant(call) == "5cd31b04"
+
 
 class TestSubagentDangerousToolRefusal:
     """Leaf agents can never reach host execution, whatever their role globs."""

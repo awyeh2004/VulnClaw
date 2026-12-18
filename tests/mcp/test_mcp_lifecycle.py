@@ -705,17 +705,32 @@ from mcp.server.lowlevel import Server
 from mcp.server.stdio import stdio_server
 import mcp.types as types
 
-app = Server("echo")
+_ECHO_TOOL = types.Tool(
+    name="echo",
+    description="echo",
+    inputSchema={"type": "object", "properties": {"text": {"type": "string"}}},
+)
 
-@app.list_tools()
-async def list_tools():
-    return [types.Tool(name="echo", description="echo",
-                       inputSchema={"type": "object",
-                                    "properties": {"text": {"type": "string"}}})]
+if hasattr(Server, "list_tools"):
+    app = Server("echo")
 
-@app.call_tool()
-async def call_tool(name, arguments):
-    return [types.TextContent(type="text", text=str(arguments))]
+    @app.list_tools()
+    async def list_tools():
+        return [_ECHO_TOOL]
+
+    @app.call_tool()
+    async def call_tool(name, arguments):
+        return [types.TextContent(type="text", text=str(arguments))]
+else:
+    async def _list_tools(_ctx, _params):
+        return types.ListToolsResult(tools=[_ECHO_TOOL])
+
+    async def _call_tool(_ctx, params):
+        return types.CallToolResult(
+            content=[types.TextContent(type="text", text=str(params.arguments))]
+        )
+
+    app = Server("echo", on_list_tools=_list_tools, on_call_tool=_call_tool)
 
 async def main():
     async with stdio_server() as (r, w):

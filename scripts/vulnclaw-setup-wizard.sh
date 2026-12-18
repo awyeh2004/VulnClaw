@@ -242,8 +242,9 @@ PY
   if [[ -n "${VULNCLAW_CONFIG_DIR:-}" ]]; then
     VC_CONFIG_DIR="$VULNCLAW_CONFIG_DIR"
   else
-    VC_CONFIG_DIR="${HOME}/.vulnclaw"
+    VC_CONFIG_DIR="${HOME:-${USERPROFILE:-}}/.vulnclaw"
   fi
+  VC_CONFIG_DIR="${VC_CONFIG_DIR//\\//}"
   local profile_norm
   profile_norm="$(printf '%s' "${VULNCLAW_PROFILE:-}" | tr '[:upper:]' '[:lower:]' | sed 's/^[[:space:]]*//;s/[[:space:]]*$//')"
   if [[ "$profile_norm" == "prod" ]]; then

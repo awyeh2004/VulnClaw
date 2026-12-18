@@ -67,6 +67,7 @@ import time
 from datetime import datetime
 from pathlib import Path
 
+
 def _default_home() -> Path:
     """The config dir the run wrote into — resolved exactly like vulnclaw itself.
 
@@ -125,6 +126,22 @@ def _safe_mtime(path: Path) -> float:
         return -1.0
 
 
+def _walk_files(run_dir: Path, filename: str | None = None) -> list[Path]:
+    """List files under ``run_dir`` via ``os.walk`` without statting entries.
+
+    In Python <=3.11, ``Path.rglob`` calls ``exists()`` (``stat()``) while
+    iterating, turning a concurrent vanishing checkpoint into an unhandled
+    ``FileNotFoundError`` before ``_safe_mtime`` can ignore it.
+    """
+    found: list[Path] = []
+    for root, _, filenames in os.walk(run_dir):
+        root_path = Path(root)
+        for name in filenames:
+            if filename is None or name == filename:
+                found.append(root_path / name)
+    return found
+
+
 def _fmt_age(seconds: float) -> str:
     if seconds < 90:
         return f"{seconds:.0f}s"
@@ -162,7 +179,7 @@ def _newest_mtime(run_dir: Path, log_path: Path | None) -> tuple[float | None, s
     direction, made an empty directory look perpetually fresh.
     """
     # Finest-grained first: appended as tool calls happen, i.e. mid-turn.
-    for p in run_dir.rglob("python_execute_audit.jsonl"):
+    for p in _walk_files(run_dir, "python_execute_audit.jsonl"):
         try:
             return p.stat().st_mtime, p.name
         except OSError:
@@ -199,9 +216,10 @@ def _activity_age(run_dir: Path, log_path: Path | None) -> tuple[float, str]:
 
 def _find_log(run_dir: Path) -> Path | None:
     """Audit log is the cheapest reliable liveness signal; fall back to any file."""
-    for p in run_dir.rglob("python_execute_audit.jsonl"):
-        return p
-    files = [p for p in run_dir.rglob("*") if p.is_file()]
+    audits = _walk_files(run_dir, "python_execute_audit.jsonl")
+    if audits:
+        return audits[0]
+    files = _walk_files(run_dir)
     return max(files, key=_safe_mtime) if files else None
 
 
@@ -226,7 +244,7 @@ def _outcome(run_dir: Path) -> dict:
     Returns {} when no checkpoint exists yet (run still starting).
     """
     newest: tuple[float, dict] | None = None
-    for cur in run_dir.rglob("current.json"):
+    for cur in _walk_files(run_dir, "current.json"):
         data = _read_json(cur)
         if not data:
             continue
@@ -272,7 +290,7 @@ def _current_state(run_dir: Path) -> Path | None:
     which is exactly why `--status` also reports the audit log's mtime separately:
     "state says 6 steps but activity was 3s ago" tells you a turn is in flight.
     """
-    files = list(run_dir.rglob("current.json"))
+    files = _walk_files(run_dir, "current.json")
     if not files:
         return None
     return max(files, key=_safe_mtime)
@@ -449,7 +467,7 @@ def follow_status(args: argparse.Namespace) -> int:
             return 0
         time.sleep(args.interval)
 
-    print(f"WATCHDOG TIMEOUT", flush=True)
+    print("WATCHDOG TIMEOUT", flush=True)
     print(f"detail: no terminal status within {args.max_minutes:.0f}m "
           f"(still unreadable or still running)", flush=True)
     return 0

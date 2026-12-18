@@ -312,17 +312,50 @@ def _scope_of(tree: ast.AST) -> dict[int, str]:
     return scopes
 
 
+def _dump_ast_canonical(node: ast.AST) -> str:
+    """Deterministic AST formatter matching Python 3.10-3.12 ``ast.dump``.
+
+    Python 3.13 flipped ``ast.dump``'s default to ``show_empty=False``, dropping
+    empty lists (such as ``keywords=[]``) and shifting call hashes across
+    interpreter versions, while ``show_empty=True`` can surface default
+    ``None`` attributes. Implementing the exact 3.10-3.12 field rules here
+    keeps every reviewed allowlist key invariant across Python 3.10-3.14.
+    """
+
+    def _fmt(val: object) -> str:
+        if isinstance(val, ast.AST):
+            cls = type(val)
+            args: list[str] = []
+            keywords = False
+            for name in val._fields:
+                try:
+                    field_val = getattr(val, name)
+                except AttributeError:
+                    keywords = True
+                    continue
+                if field_val is None and getattr(cls, name, ...) is None:
+                    keywords = True
+                    continue
+                rendered = _fmt(field_val)
+                if keywords:
+                    args.append(f"{name}={rendered}")
+                else:
+                    args.append(rendered)
+            return f"{cls.__name__}({', '.join(args)})"
+        if isinstance(val, list):
+            return "[" + ", ".join(_fmt(x) for x in val) + "]"
+        return repr(val)
+
+    return _fmt(node)
+
+
 def _call_invariant(call: ast.Call) -> str:
     """Short hash of the call with line/column noise stripped.
 
-    ``ast.dump`` without attributes gives an exact structural fingerprint, which
-    is what makes "the call still looks identical" checkable rather than a claim
-    in a comment.
+    Canonical AST dumping gives an exact structural fingerprint independent of
+    source line numbers or interpreter ``ast.dump`` default changes.
     """
-    try:
-        dumped = ast.dump(call, annotate_fields=False, include_attributes=False)
-    except TypeError:  # pragma: no cover - Python without include_attributes
-        dumped = ast.dump(call, annotate_fields=False)
+    dumped = _dump_ast_canonical(call)
     return hashlib.sha256(dumped.encode("utf-8")).hexdigest()[:8]
 
 

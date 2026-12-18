@@ -8,21 +8,32 @@ it. The fixes persist an explicit preference and default back to zh.
 
 from __future__ import annotations
 
-import os
-
 
 def _isolated_config_dir(monkeypatch, tmp_path) -> str:
-    os.environ.pop("VULNCLAW_LANG", None)
-    os.environ.pop("LANG", None)
+    monkeypatch.delenv("VULNCLAW_LANG", raising=False)
+    monkeypatch.delenv("LANG", raising=False)
     monkeypatch.setenv("VULNCLAW_CONFIG_DIR", str(tmp_path))
     return str(tmp_path)
 
 
 def test_default_language_is_zh_without_env_or_pref(monkeypatch, tmp_path):
     _isolated_config_dir(monkeypatch, tmp_path)
-    from vulnclaw.i18n import I18nLoader
+    import vulnclaw.i18n as i18n_mod
 
-    assert I18nLoader.detect_language() == "zh"
+    monkeypatch.setattr(i18n_mod, "_detect_system_locale", lambda: None)
+
+    assert i18n_mod.I18nLoader.detect_language() == "zh"
+
+
+def test_system_locale_used_only_when_no_env_or_pref(monkeypatch, tmp_path):
+    _isolated_config_dir(monkeypatch, tmp_path)
+    import vulnclaw.i18n as i18n_mod
+
+    monkeypatch.setattr(i18n_mod, "_detect_system_locale", lambda: "en")
+    assert i18n_mod.I18nLoader.detect_language() == "en"
+
+    i18n_mod.set_language_pref("zh")
+    assert i18n_mod.I18nLoader.detect_language() == "zh"
 
 
 def test_environment_variable_overrides_preference(monkeypatch, tmp_path):

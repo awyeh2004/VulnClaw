@@ -573,10 +573,9 @@ class MCPLifecycleManager(ProbeMixin, FetchMixin):
                     or getattr(tool, "input_schema", None)
                     or {"type": "object", "properties": {}},
                     "readOnlyHint": bool(
-                        getattr(
-                            getattr(tool, "annotations", None),
-                            "readOnlyHint",
-                            False,
+                        getattr(getattr(tool, "annotations", None), "readOnlyHint", False)
+                        or getattr(
+                            getattr(tool, "annotations", None), "read_only_hint", False
                         )
                     ),
                 }
@@ -589,7 +588,11 @@ class MCPLifecycleManager(ProbeMixin, FetchMixin):
             return "", None, False
 
         structured = getattr(result, "structuredContent", None)
-        is_error = bool(getattr(result, "isError", False))
+        if structured is None:
+            structured = getattr(result, "structured_content", None)
+        is_error = bool(
+            getattr(result, "isError", False) or getattr(result, "is_error", False)
+        )
         content_items = getattr(result, "content", None)
 
         if not content_items:

@@ -119,3 +119,91 @@ class TestStreamableHttpSdkCompat:
         assert seen_clients[1].is_closed is False
         await mgr._stop_owned_session("v2-http")
         assert seen_clients[1].is_closed is True
+
+    async def test_open_streamable_http_normalizes_two_tuple(self):
+        @asynccontextmanager
+        async def fake_v2_two_tuple(
+            url: str,
+            *,
+            http_client: httpx.AsyncClient | None = None,
+            terminate_on_close: bool = True,
+        ):
+            assert http_client is not None
+            yield ("r2", "w2")
+
+        async with open_streamable_http(
+            fake_v2_two_tuple,
+            "http://127.0.0.1:9001/mcp",
+            headers={"X-Test": "1"},
+            connect_timeout=5.0,
+            read_timeout=15.0,
+        ) as (read_s, write_s, get_sid):
+            assert (read_s, write_s, get_sid) == ("r2", "w2", None)
+
+    async def test_open_streamable_http_selects_httpx2_for_mcp_v2(self):
+        import importlib
+
+        import pytest
+
+        httpx2 = pytest.importorskip("httpx2")
+        sh_mod = importlib.import_module("mcp.client.streamable_http")
+        from mcp.client.streamable_http import streamable_http_client
+
+        from vulnclaw.mcp.transport_env import _uses_httpx2
+
+        uses_v2_httpx = getattr(sh_mod, "httpx2", None) is not None
+        assert _uses_httpx2(streamable_http_client) is uses_v2_httpx
+
+        seen: list[object] = []
+
+        @asynccontextmanager
+        async def fake_real_v2(
+            url: str,
+            *,
+            http_client: "httpx2.AsyncClient | None" = None,
+            terminate_on_close: bool = True,
+        ):
+            seen.append(http_client)
+            yield ("r2", "w2")
+
+        assert _uses_httpx2(fake_real_v2) is True
+
+        async with open_streamable_http(
+            fake_real_v2,
+            "http://127.0.0.1:9001/mcp",
+            headers={"X-Test": "1"},
+            connect_timeout=5.0,
+            read_timeout=15.0,
+        ) as (read_s, write_s, get_sid):
+            assert (read_s, write_s, get_sid) == ("r2", "w2", None)
+
+        assert isinstance(seen[0], httpx2.AsyncClient)
+        assert seen[0].headers["X-Test"] == "1"
+        assert seen[0].is_closed is True
+
+    def test_lifecycle_normalizes_mcp_v2_snake_case_fields(self):
+        mgr = MCPLifecycleManager(VulnClawConfig())
+        tools = mgr._normalize_mcp_tools(
+            [
+                SimpleNamespace(
+                    name="probe",
+                    description="desc",
+                    input_schema={"type": "object", "properties": {"u": {"type": "string"}}},
+                    annotations=SimpleNamespace(read_only_hint=True),
+                )
+            ]
+        )
+        assert len(tools) == 1
+        assert tools[0]["inputSchema"]["properties"]["u"]["type"] == "string"
+        assert tools[0]["readOnlyHint"] is True
+
+        rendered, structured, is_error = mgr._render_mcp_call_result(
+            SimpleNamespace(
+                content=[SimpleNamespace(type="text", text="ok")],
+                structured_content={"flag": "hit"},
+                is_error=True,
+            )
+        )
+        assert rendered == "ok"
+        assert structured == {"flag": "hit"}
+        assert is_error is True

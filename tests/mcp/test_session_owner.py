@@ -251,8 +251,12 @@ class TestRealMcpSdkSession:
             await transport.__aenter__()
             return transport, ExplodingReceiveStream(to_session_recv, explode), from_session_send
 
+        def _wrap_msg(payload):
+            return JSONRPCMessage(payload) if isinstance(JSONRPCMessage, type) else payload
+
         async def fake_server():
             request = await from_session_recv.receive()
+            raw_req = getattr(request.message, "root", request.message)
             result = InitializeResult(
                 protocolVersion="2024-11-05",
                 capabilities=ServerCapabilities(),
@@ -260,10 +264,10 @@ class TestRealMcpSdkSession:
             )
             response = JSONRPCResponse(
                 jsonrpc="2.0",
-                id=request.message.root.id,
+                id=raw_req.id,
                 result=result.model_dump(by_alias=True, mode="json", exclude_none=True),
             )
-            await to_session_send.send(SessionMessage(message=JSONRPCMessage(response)))
+            await to_session_send.send(SessionMessage(message=_wrap_msg(response)))
 
         deaths = []
         owned = OwnedMcpSession(
@@ -281,10 +285,10 @@ class TestRealMcpSdkSession:
 
         with caplog.at_level(logging.INFO):
             # 触发接收循环崩溃：唤醒挂起的 __anext__，下一次迭代引爆。
-            # mcp 的 receive loop 会把该异常吞成 ERROR 日志后干净收场
-            # （zombie 形态），死亡信号走写流关闭 → death_event。
+            # mcp 1.x 会把异常吞成 ERROR 日志走 zombie 收场，mcp 2.x 则让
+            # JSONRPCDispatcher 抛出异常组由 owner 在 _teardown 记日志并置 dead。
             explode.set()
-            notification = JSONRPCMessage(
+            notification = _wrap_msg(
                 JSONRPCNotification(jsonrpc="2.0", method="notifications/initialized")
             )
             with suppress(anyio.BrokenResourceError, anyio.ClosedResourceError):

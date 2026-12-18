@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import inspect
 import os
+import sys
 from contextlib import asynccontextmanager
 from typing import Any
 
@@ -51,6 +52,49 @@ def _uses_http_client_kwarg(client_fn: Any) -> bool:
     return "http_client" in params
 
 
+def _uses_httpx2(client_fn: Any) -> bool:
+    """Return True when ``client_fn`` expects ``httpx2.AsyncClient`` (mcp>=2.x)."""
+    mod = sys.modules.get(getattr(client_fn, "__module__", "") or "")
+    if mod is not None and getattr(mod, "httpx2", None) is not None:
+        return True
+    try:
+        ann = inspect.signature(client_fn).parameters["http_client"].annotation
+    except (KeyError, TypeError, ValueError):
+        return False
+    return "httpx2" in str(ann)
+
+
+def _build_streamable_http_client(
+    client_fn: Any,
+    *,
+    headers: dict[str, str] | None,
+    connect_timeout: float,
+    read_timeout: float,
+) -> Any:
+    http_mod: Any = httpx
+    if _uses_httpx2(client_fn):
+        try:
+            import httpx2  # type: ignore[import-not-found]
+
+            http_mod = httpx2
+        except ImportError:
+            http_mod = httpx
+    client_kwargs: dict[str, Any] = {
+        "timeout": http_mod.Timeout(connect_timeout, read=read_timeout),
+    }
+    if headers is not None:
+        client_kwargs["headers"] = headers
+    return http_mod.AsyncClient(**client_kwargs)
+
+
+def _normalize_transport_tuple(transport: Any) -> tuple[Any, Any, Any]:
+    """Normalize mcp>=2.0 2-tuple and mcp 1.x 3-tuple transport yields."""
+    if isinstance(transport, tuple) and len(transport) == 2:
+        read_stream, write_stream = transport
+        return read_stream, write_stream, None
+    return transport
+
+
 @asynccontextmanager
 async def open_streamable_http(
     client_fn: Any,
@@ -65,14 +109,15 @@ async def open_streamable_http(
     Note: ``follow_redirects`` stays off to match ``mcp.shared._httpx_utils.create_mcp_http_client``.
     """
     if _uses_http_client_kwarg(client_fn):
-        client_kwargs: dict[str, Any] = {
-            "timeout": httpx.Timeout(connect_timeout, read=read_timeout),
-        }
-        if headers is not None:
-            client_kwargs["headers"] = headers
-        async with httpx.AsyncClient(**client_kwargs) as http_client:
+        http_client = _build_streamable_http_client(
+            client_fn,
+            headers=headers,
+            connect_timeout=connect_timeout,
+            read_timeout=read_timeout,
+        )
+        async with http_client:
             async with client_fn(url, http_client=http_client) as transport:
-                yield transport
+                yield _normalize_transport_tuple(transport)
         return
 
     async with client_fn(
@@ -81,4 +126,4 @@ async def open_streamable_http(
         timeout=connect_timeout,
         sse_read_timeout=read_timeout,
     ) as transport:
-        yield transport
+        yield _normalize_transport_tuple(transport)

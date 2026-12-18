@@ -53,6 +53,9 @@ def test_shell_wizard_paths_match_python_wizard_in_ctf_and_prod(tmp_path):
     ):
         env = dict(os.environ)
         env["HOME"] = str(home)
+        env["USERPROFILE"] = str(home)
+        env.pop("HOMEDRIVE", None)
+        env.pop("HOMEPATH", None)
         env.pop("VULNCLAW_PROFILE", None)
         env.pop("VULNCLAW_CONFIG_DIR", None)
         env.pop("ENV_FILE", None)
@@ -85,21 +88,36 @@ def test_shell_wizard_bash_fallback_matches_when_python_unavailable(tmp_path):
     # Empty python stubs force the pure-bash fallback branch in _resolve_profile_paths.
     for tool in ("python", "python3"):
         stub = fake_bin / tool
-        stub.write_text("#!/usr/bin/env sh\nexit 1\n", encoding="utf-8")
+        stub.write_text("#!/bin/sh\nexit 1\n", encoding="utf-8")
         stub.chmod(0o755)
 
-    for cmd in ("mkdir", "dirname", "tr", "sed", "printf"):
-        real = shutil.which(cmd)
-        if real:
-            target = fake_bin / cmd
-            if not target.exists():
-                target.symlink_to(real)
+    bash_dir = Path(bash).parent
+    if os.name == "nt":
+        # Windows Git Bash requires its MSYS usr/bin directory and SYSTEMROOT on PATH/env
+        # to resolve msys DLLs and coreutils without broken symlinks; placing fake_bin
+        # first guarantees python/python3 hit our failing stubs.
+        path_parts = [str(fake_bin), str(bash_dir)]
+        usr_bin = bash_dir.parent / "usr" / "bin"
+        if usr_bin.is_dir() and usr_bin != bash_dir:
+            path_parts.append(str(usr_bin))
+    else:
+        for cmd in ("mkdir", "dirname", "tr", "sed", "printf"):
+            real = shutil.which(cmd)
+            if real:
+                target = fake_bin / cmd
+                if not target.exists():
+                    target.symlink_to(real)
+        path_parts = [str(fake_bin)]
 
     env = {
-        "PATH": str(fake_bin),
-        "HOME": str(home),
+        "PATH": os.pathsep.join(path_parts),
+        "HOME": home.as_posix(),
+        "USERPROFILE": home.as_posix(),
         "VULNCLAW_PROFILE": "prod",
     }
+    for win_key in ("SYSTEMROOT", "WINDIR", "COMSPEC", "TEMP", "TMP"):
+        if win_key in os.environ:
+            env[win_key] = os.environ[win_key]
     proc = subprocess.run(
         [bash, str(WIZARD_SH), "--print-paths"],
         capture_output=True,

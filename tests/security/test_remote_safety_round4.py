@@ -231,9 +231,12 @@ def test_extraction_is_member_by_member_not_extractall(tmp_path, monkeypatch):
     real_extract = tarfile.TarFile.extract
 
     def _spy(self, member, path="", set_attrs=True, *, filter=None, numeric_owner=False):
+        kwargs: dict[str, object] = {"numeric_owner": numeric_owner}
+        if filter is not None:
+            kwargs["filter"] = filter
+        result = real_extract(self, member, path, set_attrs, **kwargs)
         calls.append(member.name)
-        return real_extract(self, member, path, set_attrs, filter=filter,
-                            numeric_owner=numeric_owner)
+        return result
 
     monkeypatch.setattr(tarfile.TarFile, "extract", _spy)
     ok, _, _ = remote._extract_archive(

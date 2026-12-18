@@ -25,9 +25,12 @@ pytest.importorskip("mcp")
 SERVER_SCRIPT = textwrap.dedent(
     """
     import os, sys
-    from mcp.server.fastmcp import FastMCP
+    try:
+        from mcp.server.mcpserver import MCPServer as _FastServer
+    except ImportError:
+        from mcp.server.fastmcp import FastMCP as _FastServer
 
-    mcp = FastMCP("die-hard")
+    mcp = _FastServer("die-hard")
 
     @mcp.tool()
     def ping() -> str:
