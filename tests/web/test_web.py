@@ -708,6 +708,56 @@ class TestWebServices:
         await manager.flush()
 
     @pytest.mark.asyncio
+    async def test_web_task_manager_bounds_slow_subscriber_queue_with_drop_oldest(
+        self, monkeypatch, tmp_path
+    ):
+        import asyncio
+
+        import vulnclaw.web.task_manager as task_manager_mod
+        from vulnclaw.web.schemas import TaskCreateRequest
+
+        monkeypatch.setattr(task_manager_mod, "WEB_TASKS_FILE", tmp_path / "web-tasks.json")
+        monkeypatch.setattr(task_manager_mod, "_SUBSCRIBER_QUEUE_MAXSIZE", 5)
+        manager = task_manager_mod.WebTaskManager()
+        record = manager.create_task(TaskCreateRequest(command="scan", target="https://example.com"))
+
+        ready = asyncio.Event()
+        release_reader = asyncio.Event()
+        seen: list[tuple[str, dict]] = []
+
+        async def _slow_consume():
+            gen = manager.stream_events(record.task_id)
+            try:
+                async for item in gen:
+                    seen.append((item.event, dict(item.payload)))
+                    if item.event == "task_created":
+                        ready.set()
+                        await release_reader.wait()
+            finally:
+                await gen.aclose()
+
+        consumer = asyncio.create_task(_slow_consume())
+        await asyncio.wait_for(ready.wait(), timeout=2.0)
+
+        for idx in range(12):
+            manager.publish(record.task_id, "round_output", {"seq": idx})
+        manager.set_completed(record.task_id, latest_message="done")
+
+        subs = list(manager._subscribers.get(record.task_id, ()))
+        assert len(subs) == 1
+        assert subs[0][1].qsize() == 5
+
+        release_reader.set()
+        await asyncio.wait_for(consumer, timeout=3.0)
+
+        assert seen[0][0] == "task_created"
+        seqs = [payload["seq"] for event, payload in seen if event == "round_output"]
+        assert seqs == [8, 9, 10, 11]
+        assert seen[-1][0] == "task_completed"
+        assert not manager._subscribers.get(record.task_id)
+        await manager.flush()
+
+    @pytest.mark.asyncio
     async def test_web_task_manager_coalesces_async_writes_and_flushes(self, monkeypatch, tmp_path):
         import vulnclaw.web.task_manager as task_manager_mod
         from vulnclaw.web.schemas import TaskCreateRequest

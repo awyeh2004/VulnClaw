@@ -30,6 +30,7 @@ from urllib.parse import urlparse
 from vulnclaw.config.domain_models import StopReason
 from vulnclaw.coordinator.client import (
     CoordinatorClient,
+    CoordinatorRequestError,
     CoordinatorUnavailable,
     Heartbeat,
     configured,
@@ -225,22 +226,31 @@ def maybe_claim(origin: str, goal: str = "", angle: str = "") -> Optional[SolveC
         if not key:
             client.close()
             return None
-        client.register_challenge(key, name=challenge_label(origin), points="")
+        try:
+            client.register_challenge(key, name=challenge_label(origin), points="")
+        except CoordinatorRequestError:
+            # Registration is best-effort; a 4xx here must not bypass claim's fail-closed check.
+            pass
         effective_angle = resolve_angle(angle)
         outcome = client.claim(key, angle=effective_angle, ttl_s=DEFAULT_TTL_S)
-    except CoordinatorUnavailable as exc:
+    except (CoordinatorUnavailable, CoordinatorRequestError) as exc:
         if client is not None:
             try:
                 client.close()
             except Exception:
                 pass
         if _require_coordinator():
+            prefix = (
+                "coordinator rejected claim"
+                if isinstance(exc, CoordinatorRequestError)
+                else "coordinator unreachable"
+            )
             return SolveClaim(
                 client=None,  # type: ignore[arg-type]
                 key=challenge_key(origin),
                 refused=True,
                 reason=(
-                    f"coordinator unreachable, refusing to start: {exc}. "
+                    f"{prefix}, refusing to start: {exc}. "
                     "Set VULNCLAW_COORDINATOR_REQUIRE=0 to run without the board."
                 ),
             )

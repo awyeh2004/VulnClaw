@@ -15,6 +15,7 @@ from vulnclaw.utils.atomic_write import atomic_write_text
 from vulnclaw.web.schemas import TaskCreateRequest, TaskEvent, TaskRecord, TaskSummary
 
 _DEBOUNCE_SECONDS = 0.25
+_SUBSCRIBER_QUEUE_MAXSIZE = 500
 _TERMINAL_STATUSES = frozenset({"completed", "failed", "stopped"})
 
 
@@ -66,6 +67,20 @@ class WebTaskManager:
         with self._lock:
             return list(self._tasks.values())
 
+    @staticmethod
+    def _enqueue_subscriber_event(
+        queue: asyncio.Queue[TaskEvent], evt: TaskEvent
+    ) -> None:
+        # Keep the subscriber buffer bounded under slow/stalled readers:
+        # drop the oldest queued event so newer progress & terminal events fit.
+        for _ in range(2):
+            try:
+                queue.put_nowait(evt)
+                return
+            except asyncio.QueueFull:
+                with contextlib.suppress(asyncio.QueueEmpty):
+                    queue.get_nowait()
+
     def publish(
         self,
         task_id: str,
@@ -88,10 +103,12 @@ class WebTaskManager:
             if sub_loop.is_closed():
                 continue
             if current_loop is sub_loop:
-                queue.put_nowait(evt)
+                self._enqueue_subscriber_event(queue, evt)
             else:
                 with contextlib.suppress(RuntimeError):
-                    sub_loop.call_soon_threadsafe(queue.put_nowait, evt)
+                    sub_loop.call_soon_threadsafe(
+                        self._enqueue_subscriber_event, queue, evt
+                    )
 
         self._schedule_save(immediate=flush_immediately)
 
@@ -170,7 +187,9 @@ class WebTaskManager:
 
     async def stream_events(self, task_id: str):
         loop = asyncio.get_running_loop()
-        queue: asyncio.Queue[TaskEvent] = asyncio.Queue()
+        queue: asyncio.Queue[TaskEvent] = asyncio.Queue(
+            maxsize=_SUBSCRIBER_QUEUE_MAXSIZE
+        )
         subscriber = (loop, queue)
         with self._lock:
             history = list(self._history.get(task_id, []))

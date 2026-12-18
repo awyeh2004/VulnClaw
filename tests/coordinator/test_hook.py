@@ -7,7 +7,7 @@ from types import SimpleNamespace
 import pytest
 
 from vulnclaw.coordinator import hook
-from vulnclaw.coordinator.client import CoordinatorUnavailable
+from vulnclaw.coordinator.client import CoordinatorRequestError, CoordinatorUnavailable
 from vulnclaw.coordinator.hook import (
     DEFAULT_ANGLE,
     SolveClaim,
@@ -27,9 +27,10 @@ from vulnclaw.coordinator.models import (
 
 
 class _FakeClient:
-    def __init__(self, outcome=None, *, error=None) -> None:
+    def __init__(self, outcome=None, *, error=None, register_error=None) -> None:
         self.outcome = outcome
         self.error = error
+        self.register_error = register_error
         self.released: list[dict] = []
         self.registered: list[tuple[str, dict]] = []
         self.claimed: list[dict] = []
@@ -39,6 +40,8 @@ class _FakeClient:
 
     def register_challenge(self, key, **fields):
         self.registered.append((key, fields))
+        if self.register_error:
+            raise self.register_error
         return {"key": key}
 
     def claim(self, key, *, angle="", ttl_s=300, force=False):
@@ -293,3 +296,42 @@ def test_label_prefers_the_readable_tail():
     assert challenge_label("http://challs/x/frame") == "challs/x/frame"
     assert challenge_label("E:\\vulnclaw\\work\\crate\\Frame") == "Frame"
     assert challenge_label("http://challs/") == "challs"
+
+
+def test_rejected_claim_4xx_fails_closed_by_default(monkeypatch):
+    fake = _FakeClient(error=CoordinatorRequestError("POST /claim -> 400: bad payload", status_code=400))
+    monkeypatch.setenv("VULNCLAW_COORDINATOR_URL", "http://board")
+    monkeypatch.setattr(hook, "from_env", lambda **kw: fake)
+
+    coord = maybe_claim("target", "goal")
+
+    assert coord is not None and coord.refused is True
+    assert "rejected" in coord.reason
+    assert "REQUIRE=0" in coord.reason
+    coord.close()
+
+
+def test_rejected_claim_4xx_degrades_when_not_required(monkeypatch):
+    fake = _FakeClient(error=CoordinatorRequestError("POST /claim -> 404: not found", status_code=404))
+    monkeypatch.setenv("VULNCLAW_COORDINATOR_URL", "http://board")
+    monkeypatch.setenv("VULNCLAW_COORDINATOR_REQUIRE", "0")
+    monkeypatch.setattr(hook, "from_env", lambda **kw: fake)
+
+    assert maybe_claim("target", "goal") is None
+
+
+def test_register_challenge_4xx_does_not_bypass_claim(monkeypatch):
+    fake = _FakeClient(
+        _granted(),
+        register_error=CoordinatorRequestError("POST /challenges -> 400: bad name", status_code=400),
+    )
+    monkeypatch.setenv("VULNCLAW_COORDINATOR_URL", "http://board")
+    monkeypatch.setattr(hook, "from_env", lambda **kw: fake)
+
+    coord = maybe_claim("target", "goal")
+
+    assert coord is not None and coord.refused is False
+    assert coord.lease_id == "abc123"
+    assert len(fake.claimed) == 1
+    coord.close()
+

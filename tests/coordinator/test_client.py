@@ -552,3 +552,81 @@ def test_flush_spool_legacy_entry_falls_back_when_version_unknown(tmp_path):
     assert list(spool.glob("*.json")) == []
     assert list(spool.glob("*.rejected")) == []
 
+
+def test_renew_returns_false_on_permanent_4xx(tmp_path):
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(404, json={"detail": "lease not found"})
+
+    client = CoordinatorClient(
+        "http://board.test",
+        TOKEN,
+        owner="a@b",
+        spool_dir=tmp_path,
+        transport=httpx.MockTransport(handler),
+    )
+    try:
+        assert client.renew("ctfd:281", "missing-lease") is False
+    finally:
+        client.close()
+
+
+def test_heartbeat_marks_lost_on_permanent_4xx_and_unexpected_errors(tmp_path):
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(422, json={"detail": "bad lease payload"})
+
+    client = CoordinatorClient(
+        "http://board.test",
+        TOKEN,
+        owner="a@b",
+        spool_dir=tmp_path,
+        transport=httpx.MockTransport(handler),
+    )
+    lost: list[int] = []
+    beat = Heartbeat(client, "ctfd:281", "L", ttl_s=3, interval=0.02, on_lost=lambda: lost.append(1))
+    try:
+        beat.start()
+        deadline = time.time() + 3
+        while not beat.lost and time.time() < deadline:
+            time.sleep(0.01)
+    finally:
+        beat.stop()
+        client.close()
+    assert beat.lost is True
+    assert lost == [1]
+
+    class ExplodingRenewClient:
+        def renew(self, key, lease_id, ttl_s=300):
+            raise RuntimeError("unexpected renewal bug")
+
+    lost2: list[int] = []
+    beat2 = Heartbeat(
+        ExplodingRenewClient(),  # type: ignore[arg-type]
+        "ctfd:281",
+        "L",
+        ttl_s=3,
+        interval=0.02,
+        on_lost=lambda: lost2.append(1),
+    )
+    try:
+        beat2.start()
+        deadline = time.time() + 3
+        while not beat2.lost and time.time() < deadline:
+            time.sleep(0.01)
+    finally:
+        beat2.stop()
+    assert beat2.lost is True
+    assert lost2 == [1]
+
+
+def test_empty_flag_raises_coordinator_request_error(tmp_path):
+    from vulnclaw.coordinator.models import CoordinatorError
+
+    client = CoordinatorClient(_dead_url(), TOKEN, owner="a@b", spool_dir=tmp_path)
+    try:
+        with pytest.raises(CoordinatorRequestError) as exc:
+            client.record_finding("   ", challenge_key="ctfd:281")
+        assert isinstance(exc.value, CoordinatorError)
+    finally:
+        client.close()
+
+

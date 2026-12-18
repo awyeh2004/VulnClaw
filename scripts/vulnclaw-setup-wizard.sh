@@ -194,17 +194,81 @@ finish() {
 # / real-browser recon), optional Burp MCP, then doctor verification.
 #
 # Values land in:
-#   - ~/.vulnclaw/config.yaml  via `vulnclaw config …` (primary runtime config)
-#   - ENV_FILE (defaults to ~/.vulnclaw/wizard.env) for re-run memory only
+#   - ${VULNCLAW_CONFIG_DIR:-~/.vulnclaw}/config.yaml  via `vulnclaw config …` (primary runtime config)
+#   - ENV_FILE (defaults to <config_dir>/wizard.env, or wizard-prod.env when VULNCLAW_PROFILE=prod)
+#   - chrome-debug (or chrome-debug-prod when VULNCLAW_PROFILE=prod)
 #
 # Preferred in a live session: type  /wizard  inside  vulnclaw
 # (native Python UI). This bash script is the offline / portable twin.
 
 TOTAL_STAGES=7
 TOTAL_MINUTES=20
-ENV_FILE="${ENV_FILE:-${HOME}/.vulnclaw/wizard.env}"
+
+_run_py() {
+  if command -v python >/dev/null 2>&1; then
+    python "$@"
+  elif command -v python3 >/dev/null 2>&1; then
+    python3 "$@"
+  else
+    return 127
+  fi
+}
+
+_resolve_profile_paths() {
+  # Prefer Python single-source-of-truth when vulnclaw is importable so rules
+  # stay identical to vulnclaw/cli/wizard.py.
+  local out="" _cfg="" _env="" _chrome=""
+  if out="$(_run_py - <<'PY' 2>/dev/null
+from vulnclaw.config.profile import profile_dir, profile_file
+from vulnclaw.config.settings import CONFIG_DIR
+print(CONFIG_DIR.as_posix())
+print(profile_file(CONFIG_DIR, "wizard.env").as_posix())
+print(profile_dir(CONFIG_DIR, "chrome-debug").as_posix())
+PY
+)"; then
+    {
+      IFS= read -r _cfg
+      IFS= read -r _env
+      IFS= read -r _chrome
+    } <<< "$out"
+    if [[ -n "$_cfg" && -n "$_env" && -n "$_chrome" ]]; then
+      VC_CONFIG_DIR="$_cfg"
+      _DEFAULT_WIZARD_ENV="$_env"
+      _DEFAULT_CHROME_PROFILE="$_chrome"
+      return 0
+    fi
+  fi
+
+  if [[ -n "${VULNCLAW_CONFIG_DIR:-}" ]]; then
+    VC_CONFIG_DIR="$VULNCLAW_CONFIG_DIR"
+  else
+    VC_CONFIG_DIR="${HOME}/.vulnclaw"
+  fi
+  local profile_norm
+  profile_norm="$(printf '%s' "${VULNCLAW_PROFILE:-}" | tr '[:upper:]' '[:lower:]' | sed 's/^[[:space:]]*//;s/[[:space:]]*$//')"
+  if [[ "$profile_norm" == "prod" ]]; then
+    _DEFAULT_WIZARD_ENV="${VC_CONFIG_DIR}/wizard-prod.env"
+    _DEFAULT_CHROME_PROFILE="${VC_CONFIG_DIR}/chrome-debug-prod"
+  else
+    _DEFAULT_WIZARD_ENV="${VC_CONFIG_DIR}/wizard.env"
+    _DEFAULT_CHROME_PROFILE="${VC_CONFIG_DIR}/chrome-debug"
+  fi
+}
+
+_resolve_profile_paths
+if [[ -z "${ENV_FILE:-}" || "$ENV_FILE" == ".env" ]]; then
+  ENV_FILE="$_DEFAULT_WIZARD_ENV"
+fi
+DEFAULT_CHROME_PROFILE="$_DEFAULT_CHROME_PROFILE"
+
+if [[ "${1:-}" == "--print-paths" ]]; then
+  printf 'config_dir=%s\nenv_file=%s\nchrome_profile=%s\n' \
+    "$VC_CONFIG_DIR" "$ENV_FILE" "$DEFAULT_CHROME_PROFILE"
+  exit 0
+fi
+
 mkdir -p "$(dirname "$ENV_FILE")"
-mkdir -p "${HOME}/.vulnclaw"
+mkdir -p "$VC_CONFIG_DIR"
 
 _vc() {
   if command -v vulnclaw >/dev/null 2>&1; then
@@ -287,25 +351,14 @@ PY
   return 1
 }
 
-_run_py() {
-  if command -v python >/dev/null 2>&1; then
-    python "$@"
-  elif command -v python3 >/dev/null 2>&1; then
-    python3 "$@"
-  else
-    return 127
-  fi
-}
-
 _enable_chrome_devtools_mcp() {
   local browser_url="${1:-http://127.0.0.1:9222}"
   # Nested list args are awkward via `config set`; patch YAML with Python.
   _run_py - "$browser_url" <<'PY'
 import sys
-from pathlib import Path
 
 try:
-    from vulnclaw.config.settings import load_config, save_config
+    from vulnclaw.config.settings import CONFIG_FILE, load_config, save_config
 except Exception as exc:  # pragma: no cover
     print(f"[!] could not import vulnclaw config: {exc}", file=sys.stderr)
     sys.exit(1)
@@ -339,7 +392,7 @@ else:
     ]
 save_config(config)
 print(f"enabled chrome-devtools → {browser_url}")
-print(f"config: {Path.home() / '.vulnclaw' / 'config.yaml'}")
+print(f"config: {CONFIG_FILE}")
 PY
 }
 
@@ -486,7 +539,7 @@ else
     if [[ -n "${VULNCLAW_LLM_API_KEY}" ]]; then
       write_env VULNCLAW_LLM_API_KEY "$VULNCLAW_LLM_API_KEY"
       if _vc config set llm.api_key "$VULNCLAW_LLM_API_KEY" >/dev/null 2>&1; then
-        note "✓ wrote llm.api_key into ~/.vulnclaw/config.yaml"
+        note "✓ wrote llm.api_key into ${VC_CONFIG_DIR}/config.yaml"
       else
         warn "Could not write via vulnclaw; key stays in $ENV_FILE only. Export VULNCLAW_LLM_API_KEY before launch."
       fi
@@ -543,18 +596,8 @@ if [[ -z "${CHROME_PATH:-}" ]]; then
   ask CHROME_PATH "Chrome executable path:"
 fi
 
-# Profile directories (platform-aware defaults)
-if [[ "$(uname -s 2>/dev/null || echo unknown)" == "Darwin" ]]; then
-  DEFAULT_PROFILE="${HOME}/.vulnclaw/chrome-debug"
-elif [[ -d /mnt/c/Users ]] || [[ "$(uname -o 2>/dev/null || true)" == "Msys" ]] || [[ "$(uname -o 2>/dev/null || true)" == "Cygwin" ]]; then
-  DEFAULT_PROFILE="${HOME}/.vulnclaw/chrome-debug"
-  # Prefer a Windows-native path if we're in Git Bash and HOME is under /c/Users
-  if [[ "$HOME" == /c/Users/* ]] || [[ "$HOME" == /mnt/c/Users/* ]]; then
-    DEFAULT_PROFILE="${HOME}/.vulnclaw/chrome-debug"
-  fi
-else
-  DEFAULT_PROFILE="${HOME}/.vulnclaw/chrome-debug"
-fi
+# Profile directories (respects VULNCLAW_CONFIG_DIR & VULNCLAW_PROFILE)
+DEFAULT_PROFILE="$DEFAULT_CHROME_PROFILE"
 
 ask CHROME_USER_DATA_DIR "Chrome user-data-dir for agent profile:"
 if [[ -z "${CHROME_USER_DATA_DIR}" ]]; then
@@ -619,7 +662,7 @@ else
     _vc config set mcp.servers.chrome-devtools.transport.command npx >/dev/null 2>&1 || true
     _vc config set mcp.servers.chrome-devtools.transport.args \
       "-y,chrome-devtools-mcp@latest,--browser-url=${BROWSER_URL}" >/dev/null 2>&1 || true
-    SKIPPED+=("Verify ~/.vulnclaw/config.yaml chrome-devtools.transport.args includes --browser-url=${BROWSER_URL}")
+    SKIPPED+=("Verify ${VC_CONFIG_DIR}/config.yaml chrome-devtools.transport.args includes --browser-url=${BROWSER_URL}")
   fi
   note "After config changes, restart VulnClaw so MCP reloads."
   note "Next launch banner should list chrome-devtools (not only 2 services)."
@@ -647,7 +690,7 @@ else
   else
     _vc config set mcp.servers.burp.enabled true >/dev/null 2>&1 || true
     _vc config set mcp.servers.burp.transport.url "$BURP_SSE_URL" >/dev/null 2>&1 || true
-    SKIPPED+=("Verify burp MCP in ~/.vulnclaw/config.yaml")
+    SKIPPED+=("Verify burp MCP in ${VC_CONFIG_DIR}/config.yaml")
   fi
   note "Keep Burp running when you want traffic tools available to VulnClaw."
 fi

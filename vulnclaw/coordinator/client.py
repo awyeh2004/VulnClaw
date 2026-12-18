@@ -210,7 +210,7 @@ class CoordinatorClient:
                 "POST", "/renew", {"key": key, "owner": self.owner, "lease_id": lease_id, "ttl_s": ttl_s}
             )
             return bool((raw or {}).get("renewed"))
-        except CoordinatorUnavailable:
+        except (CoordinatorUnavailable, CoordinatorRequestError):
             return False
 
     def release(
@@ -266,7 +266,7 @@ class CoordinatorClient:
         """
         cleaned = str(flag or "").strip()
         if not cleaned:
-            raise CoordinatorError("flag must not be empty")
+            raise CoordinatorRequestError("flag must not be empty")
         payload = {
             "flag_sha256": flag_hash(cleaned),
             "challenge_key": challenge_key,
@@ -435,16 +435,22 @@ class Heartbeat:
         self.lost = False
         self.beats = 0
 
+    def _safe_renew(self) -> bool:
+        try:
+            return bool(self.client.renew(self.key, self.lease_id, ttl_s=self.ttl_s))
+        except Exception:
+            return False
+
     def _run(self) -> None:
         while not self._stop.wait(self.interval):
-            if self.client.renew(self.key, self.lease_id, ttl_s=self.ttl_s):
+            if self._safe_renew():
                 self.beats += 1
                 continue
             # One failure is expected on a flaky link; two in a row means the
             # lease is gone and the caller should know.
             if self._stop.wait(self.interval):
                 return
-            if self.client.renew(self.key, self.lease_id, ttl_s=self.ttl_s):
+            if self._safe_renew():
                 self.beats += 1
                 continue
             self.lost = True
