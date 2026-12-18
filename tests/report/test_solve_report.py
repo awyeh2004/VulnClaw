@@ -104,3 +104,31 @@ def test_generate_solve_report_writes_markdown(tmp_path):
     assert output == Path(tmp_path / "solve.md")
     assert output.exists()
     assert "复现请求包" in output.read_text(encoding="utf-8")
+
+
+def test_solve_report_shows_concise_prose_conclusion_and_filters_bookkeeping():
+    previous_lang = current_lang()
+    init_i18n(lang="zh")
+    try:
+        state = _completed_state()
+        state.record_step(
+            reason="All gate requirements satisfied: LOCK n3 set",
+            observation="ok",
+            tool_calls=["blackboard_set_lock"],
+        )
+        state.mark_complete(
+            "verified",
+            final_answer="FINAL: 通过构造无注释拼接条件绕过用户名过滤，读出 flag 行 ctfshow{report-ok} [e001]。",
+            evidence_ids=["e001"],
+        )
+
+        report = render_solve_report(state)
+
+        assert "## 解题结论（模型原文）" in report
+        assert "通过构造无注释拼接条件绕过用户名过滤" in report
+        assert "FINAL: 通过构造" not in report
+        assert "All gate requirements satisfied" not in report
+        assert "批量探测 HTTP 接口/参数差异" in report
+    finally:
+        init_i18n(lang=previous_lang)
+

@@ -18,7 +18,13 @@ from urllib.parse import urlparse
 
 from vulnclaw.agent.agent_state import AgentState, clip_text, extract_flags, one_line
 from vulnclaw.i18n import _
-from vulnclaw.report.narrative import clean_final_answer
+from vulnclaw.report.narrative import (
+    _is_bookkeeping_only_step,
+    clean_final_answer,
+    describe_tool_call,
+    is_internal_reason,
+    strip_final_prefix,
+)
 
 _HTTP_PROBE_SECTION_RE = re.compile(
     r"^\[(?P<index>\d+)\]\s+(?P<method>[A-Z]+)\s+(?P<label>.*?)\s+"
@@ -195,9 +201,9 @@ def render_solve_report(state: AgentState, *, narrative: str = "") -> str:
     else:
         # No recap available (disabled, offline, or rejected).  The model's
         # final answer is still the only place the run records *why* the answer
-        # is right; print it here instead of leaving only the audit dump.
-        conclusion = clean_final_answer(state.final_answer)
-        if len(conclusion) >= 80:
+        # is right; show meaningful prose here even when concise.
+        conclusion = strip_final_prefix(clean_final_answer(state.final_answer))
+        if conclusion and (not flags or conclusion != flags[0]):
             lines.extend(["", "## 解题结论（模型原文）", "", conclusion])
 
     lines.extend(["", _("report.solve.step1")])
@@ -213,7 +219,7 @@ def render_solve_report(state: AgentState, *, narrative: str = "") -> str:
         for fact in pinned[:24]:
             lines.append(f"- {fact}")
     else:
-        lines.append("- No pinned facts were recorded.")
+        lines.append("- 本次运行未记录额外固定事实。")
 
     lines.extend(["", _("report.solve.step3")])
     if key_requests:
@@ -248,18 +254,30 @@ def render_solve_report(state: AgentState, *, narrative: str = "") -> str:
                 ]
             )
     else:
-        lines.append("- No replayable HTTP request was extracted from evidence.")
+        lines.append("- 本次运行未提取到可重放的 HTTP 请求。")
 
     lines.extend(["", _("report.solve.step4")])
-    if state.steps:
-        for step in state.steps:
-            tools = ", ".join(step.tool_calls) or "none"
+    readable_steps = [
+        step
+        for step in state.steps
+        if not _is_bookkeeping_only_step(step) and not is_internal_reason(step.reason)
+    ]
+    timeline_steps = readable_steps or list(state.steps)
+    if timeline_steps:
+        for step in timeline_steps:
+            tools_human = (
+                "、".join(
+                    f"{describe_tool_call(t)} [{t}]" if describe_tool_call(t) != t else t
+                    for t in step.tool_calls
+                )
+                or "推理归纳"
+            )
             lines.append(
-                f"- Turn {step.index}: {step.reason or '(no reason)'} "
-                f"| tools={tools} | finding={step.observation or '(none)'}"
+                f"- 第 {step.index} 步：{step.reason or '(无说明)'} "
+                f"| 动作：{tools_human} | 观测：{step.observation or '(无)'}"
             )
     else:
-        lines.append("- No model steps were recorded.")
+        lines.append("- 本次运行未记录执行步骤。")
 
     lines.extend(["", _("report.solve.step5")])
     if state.evidence:
@@ -269,7 +287,7 @@ def render_solve_report(state: AgentState, *, narrative: str = "") -> str:
                 f"size={item.size} chars summary={item.summary}"
             )
     else:
-        lines.append("- No evidence records were saved.")
+        lines.append("- 本次运行未保存证据记录。")
 
     lines.append("")
     return "\n".join(lines)
@@ -458,10 +476,16 @@ def _render_solution_chain(
         # writeup that declares AI use, so a fabricated chain goes straight into
         # it. Derive the chain from what the run actually did instead; when there
         # is nothing recorded, say so rather than inventing a method.
-        steps = [s for s in (getattr(state, "steps", None) or []) if getattr(s, "reason", "")]
+        steps = [
+            s
+            for s in (getattr(state, "steps", None) or [])
+            if getattr(s, "reason", "").strip()
+            and not is_internal_reason(s.reason)
+            and not _is_bookkeeping_only_step(s)
+        ]
         if steps:
             for step in steps[:8]:
-                tools = ", ".join(step.tool_calls or []) or "no tool"
+                tools = "、".join(describe_tool_call(t) for t in (step.tool_calls or [])) or "推理归纳"
                 body.append(f"{one_line(step.reason, 200)}（{tools}）")
         else:
             body.append("本次运行未记录分步理由，无法从证据还原攻击链（不做推测）。")

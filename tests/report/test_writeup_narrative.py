@@ -201,3 +201,86 @@ def test_solve_report_renders_the_recap_before_the_audit_sections():
 
     assert "解题复盘（可读版）" in report
     assert report.index("解题复盘（可读版）") < report.index("## 1.")
+
+
+def test_validate_rejects_leaked_bookkeeping_markers():
+    bad = _good_narrative().replace("先检查语料标签", "先记录 LOCK n3 与 ANGLE n2 并核对 fact n4 CONFIRMED")
+    assert validate_narrative(bad, _state()) == "contains solver bookkeeping"
+
+
+def test_generate_retries_once_and_recovers_after_validation_failure():
+    class _RepairClient:
+        def __init__(self) -> None:
+            self.calls: list[dict] = []
+            self.chat = SimpleNamespace(completions=SimpleNamespace(create=self._create))
+
+        def _create(self, **kwargs):
+            self.calls.append(kwargs)
+            if len(self.calls) == 1:
+                content = _good_narrative().replace("[e002]", "[e099]")
+            else:
+                content = _good_narrative()
+            return SimpleNamespace(
+                choices=[SimpleNamespace(message=SimpleNamespace(content=content))]
+            )
+
+    client = _RepairClient()
+    narrative = generate_writeup_narrative(_state(), config=_config(), client=client)
+
+    assert len(client.calls) == 2
+    assert "[e002]" in narrative
+    assert "原因：unknown evidence ids: e099" in client.calls[1]["messages"][-1]["content"]
+
+
+def test_resolve_writer_llm_supports_dedicated_override(monkeypatch):
+    from vulnclaw.report.narrative import _resolve_writer_llm
+
+    cfg = SimpleNamespace(
+        session=SimpleNamespace(
+            writeup_narrative=True,
+            writeup_model="qwen-writer-7b",
+            writeup_base_url="http://127.0.0.1:11434/v1",
+        ),
+        llm=SimpleNamespace(
+            provider="openai",
+            model="deepseek-reasoner",
+            base_url="https://api.example.com/v1",
+            api_key="main-key",
+            auth_mode="static",
+        ),
+    )
+    monkeypatch.delenv("VULNCLAW_WRITEUP_MODEL", raising=False)
+    monkeypatch.delenv("VULNCLAW_WRITEUP_BASE_URL", raising=False)
+    monkeypatch.delenv("VULNCLAW_WRITEUP_API_KEY", raising=False)
+
+    writer = _resolve_writer_llm(cfg)
+    assert writer.model == "qwen-writer-7b"
+    assert writer.base_url == "http://127.0.0.1:11434/v1"
+    assert cfg.llm.model == "deepseek-reasoner"
+
+    monkeypatch.setenv("VULNCLAW_WRITEUP_MODEL", "local-lora-writer")
+    monkeypatch.setenv("VULNCLAW_WRITEUP_API_KEY", "local-secret")
+    writer_env = _resolve_writer_llm(cfg)
+    assert writer_env.model == "local-lora-writer"
+    assert writer_env.api_key == "local-secret"
+
+
+def test_pack_filters_pure_blackboard_steps_and_humanizes_tool_actions():
+    state = _state()
+    state.record_step(
+        reason="确认节点状态正常",
+        observation="fact saved",
+        tool_calls=["blackboard_add_fact"],
+    )
+    state.record_step(
+        reason="定位到目标配置段",
+        observation="找到 kestrel7",
+        tool_calls=["shell_command"],
+    )
+    pack = build_writeup_pack(state)
+    steps_section = pack.split("=== 运行步骤（已过滤内部记账） ===")[1].split("=== 证据索引")[0]
+
+    assert "确认节点状态正常" not in steps_section
+    assert "定位到目标配置段" in steps_section
+    assert "执行命令行工具或环境检查" in steps_section
+

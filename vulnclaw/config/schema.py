@@ -738,6 +738,20 @@ class SessionConfig(BaseModel):
             "rejected, the deterministic layout is rendered instead."
         ),
     )
+    writeup_model: str = Field(
+        default="",
+        description=(
+            "Optional dedicated model override for readable writeup/solve-report "
+            "synthesis (empty reuses llm.model)"
+        ),
+    )
+    writeup_base_url: str = Field(
+        default="",
+        description=(
+            "Optional OpenAI-compatible base_url override for the writeup writer "
+            "model (empty reuses llm.base_url)"
+        ),
+    )
     disable_streaming: bool = Field(
         default=False,
         description=(

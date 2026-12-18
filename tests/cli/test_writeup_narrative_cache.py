@@ -68,3 +68,32 @@ def test_provider_failure_returns_empty_and_keeps_the_report_alive(monkeypatch):
     monkeypatch.setattr(narrative, "generate_writeup_narrative", boom)
 
     assert _writeup_narrative_for(_Agent(), object(), SimpleNamespace()) == ""
+
+
+def test_terminal_solve_preview_clips_verbose_audit_appendices():
+    from vulnclaw.cli.repl import _terminal_solve_preview
+
+    full = (
+        "# VulnClaw Solve Report\n\n"
+        "## 解题复盘（可读版）\n\n清晰结论。\n\n"
+        "## 1. 解题思路 / 攻击链\n\n1. 利用路径。\n\n"
+        "## 2. 关键证据\n\n- e001\n\n"
+        "## 3. 复现请求包\n\n```http\nGET / HTTP/1.1\n```\n"
+    )
+    preview, truncated = _terminal_solve_preview(full)
+    assert truncated is True
+    assert "清晰结论" in preview
+    assert "## 1. 解题思路" in preview
+    assert "## 3. 复现请求包" not in preview
+
+    fallback_full = (
+        "# VulnClaw Solve Report\n\n"
+        "## 1. 解题思路 / 攻击链\n\n1. 步骤。\n\n"
+        "## 2. 关键证据\n\n- 关键线索\n\n"
+        "## 3. 复现请求包\n\nGET /\n"
+    )
+    fb_preview, fb_truncated = _terminal_solve_preview(fallback_full)
+    assert fb_truncated is True
+    assert "## 2. 关键证据" in fb_preview
+    assert "## 3. 复现请求包" not in fb_preview
+

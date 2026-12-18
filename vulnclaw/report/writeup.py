@@ -24,7 +24,14 @@ from datetime import datetime
 from pathlib import Path
 
 from vulnclaw.agent.agent_state import AgentState, extract_flags, one_line
-from vulnclaw.report.narrative import clean_final_answer, collect_key_facts, is_internal_reason
+from vulnclaw.report.narrative import (
+    _is_bookkeeping_only_step,
+    clean_final_answer,
+    collect_key_facts,
+    describe_tool_call,
+    is_internal_reason,
+    strip_final_prefix,
+)
 
 SCRIPT_TOOLS = {"python_execute", "shell_command", "http_probe_batch"}
 
@@ -237,7 +244,7 @@ def _render_fallback_body(state: AgentState) -> list[str]:
     """
 
     lines: list[str] = []
-    conclusion = clean_final_answer(state.final_answer)
+    conclusion = strip_final_prefix(clean_final_answer(state.final_answer))
     if conclusion:
         lines.extend(["### 结论", "", conclusion, ""])
 
@@ -250,13 +257,22 @@ def _render_fallback_body(state: AgentState) -> list[str]:
     steps = [
         step
         for step in state.steps
-        if step.reason.strip() and not is_internal_reason(step.reason)
+        if step.reason.strip()
+        and not is_internal_reason(step.reason)
+        and not _is_bookkeeping_only_step(step)
     ]
     lines.extend(["### 解题步骤", ""])
     if steps:
-        for step in steps[:40]:
-            lines.append(f"{step.index}. {one_line(step.reason, 300)}")
-            lines.append(f"   - 工具调用：{', '.join(step.tool_calls) or '无'}")
+        for index, step in enumerate(steps[:40], start=1):
+            lines.append(f"{index}. {one_line(step.reason, 300)}")
+            if step.tool_calls:
+                actions = "、".join(
+                    f"{describe_tool_call(t)}（`{t}`）" if describe_tool_call(t) != t else f"`{t}`"
+                    for t in step.tool_calls
+                )
+            else:
+                actions = "推理归纳"
+            lines.append(f"   - 动作：{actions}")
             observation = one_line(step.observation, 300)
             if observation:
                 lines.append(f"   - 观测：{observation}")
@@ -264,8 +280,8 @@ def _render_fallback_body(state: AgentState) -> list[str]:
     else:
         lines.extend(
             [
-                "- 本次运行没有记录可读的分步理由（步骤字段是内部记账，已过滤）。",
-                "- 模型结论见上；原始工具输出见『关键证据』，可复现命令见『使用的脚本』。",
+                "- 本次运行未记录除内部记账外的分步过程。",
+                "- 结论见上；原始证据见下文『关键证据』，复现脚本见『使用的脚本』。",
                 "",
             ]
         )

@@ -26,8 +26,8 @@ from pathlib import Path
 from typing import Any, Optional
 
 import typer
+from rich.markdown import Markdown
 from rich.panel import Panel
-from rich.text import Text
 
 from vulnclaw import headless
 from vulnclaw.agent.input_analysis import (
@@ -107,6 +107,21 @@ def _writeup_narrative_for(
     return narrative
 
 
+def _terminal_solve_preview(report_text: str) -> tuple[str, bool]:
+    """Keep the terminal recap concise by stopping before verbose raw audit appendices."""
+
+    has_narrative = "## 解题复盘（可读版）" in report_text
+    markers = ("\n## 2.", "\n## 3.", "\n## 4.", "\n## 5.") if has_narrative else ("\n## 3.", "\n## 4.", "\n## 5.")
+    cut = len(report_text)
+    for marker in markers:
+        idx = report_text.find(marker)
+        if idx != -1 and idx < cut:
+            cut = idx
+    if cut < len(report_text):
+        return report_text[:cut].rstrip(), True
+    return report_text, False
+
+
 def _emit_solve_report_if_completed(agent: Any, config: Any) -> str:
     """Generate and optionally print the replay report for a completed solve run."""
 
@@ -137,7 +152,10 @@ def _emit_solve_report_if_completed(agent: Any, config: Any) -> str:
         )
     )
     if session is None or getattr(session, "solve_report_show", True):
-        console.print(Text(report_text), soft_wrap=True)
+        preview, truncated = _terminal_solve_preview(report_text)
+        console.print(Markdown(preview))
+        if truncated:
+            console.print(f"[dim]（完整请求复现、执行时间线与证据索引见：{report_path}）[/dim]")
     return str(report_path)
 
 

@@ -54,8 +54,17 @@ _INTERNAL_MARKERS = (
     "fact n",
     "完成门",
     "记账",
+    "stall guard",
+    "completion_gate",
+    "hit_angle",
+    "miss_angle",
+    "blackboard_",
 )
 _INTERNAL_REASON_RE = re.compile(r"^\s*final\s*:")
+_LEAKED_BOOKKEEPING_RE = re.compile(
+    r"\b(?:LOCK|ANGLE|TENSION)\s+n\d+\b|\bfact\s+n\d+\s+(?:CONFIRMED|candidate)\b|completion_gate|stall_guard",
+    re.IGNORECASE,
+)
 
 #: Per-section budgets.  The pack is the whole prompt body; these keep a long
 #: run from turning the writeup call into another full-context request.
@@ -67,6 +76,45 @@ _EVIDENCE_MAX_ITEMS = 36
 _SCRIPT_MAX_ITEMS = 6
 _SCRIPT_MAX_CHARS = 2500
 
+_TOOL_HUMAN_LABELS: dict[str, str] = {
+    "fetch": "抓取页面或接口响应",
+    "http_probe_batch": "批量探测 HTTP 接口/参数差异",
+    "python_execute": "运行 Python 脚本分析或发包验证",
+    "shell_command": "执行命令行工具或环境检查",
+    "source_extract": "提取页面源码与前端接口端点",
+    "evidence_search": "检索已保存的证据输出",
+    "evidence_view": "查看原始证据上下文",
+    "file_read": "读取本地文件或附件内容",
+    "file_grep": "搜索代码或文本中的关键线索",
+    "tech_fingerprint": "识别目标组件与依赖版本并关联 CVE",
+    "cve_lookup": "查询漏洞与版本公告情报",
+    "exploit_intel": "检索公开利用模板或补丁细节",
+    "pwn_local_replay": "搭建本地二进制环境调试验证利用脚本",
+    "pwn_local_stop": "释放本地二进制调试环境",
+    "binary_analyze": "分析二进制文件结构与保护机制",
+    "strings_extract": "提取二进制或样本中的可读字符串",
+    "traffic_list": "查看已捕获的 HTTP 流量",
+    "traffic_repeat": "构造或重放 HTTP 请求",
+    "platform_start_env": "启动靶机题目环境",
+    "platform_stop_env": "释放靶机题目环境",
+    "platform_submit": "向平台提交并核验 flag",
+}
+
+
+def describe_tool_call(tool: str) -> str:
+    """Translate an internal tool identifier into plain Chinese for reports."""
+
+    key = str(tool or "").strip()
+    if not key:
+        return "推理归纳"
+    if key in _TOOL_HUMAN_LABELS:
+        return _TOOL_HUMAN_LABELS[key]
+    if key.startswith("browser_") or key.startswith("mcp__chrome"):
+        return "通过浏览器执行页面交互与状态排查"
+    if key.startswith("blackboard_"):
+        return "记录阶段性结论"
+    return key
+
 
 def is_internal_reason(text: str) -> bool:
     """Whether a step reason is solver bookkeeping instead of target work."""
@@ -75,6 +123,13 @@ def is_internal_reason(text: str) -> bool:
     if _INTERNAL_REASON_RE.match(lowered):
         return True
     return _has_internal_marker(lowered)
+
+
+def _is_bookkeeping_only_step(step: Any) -> bool:
+    tools = list(getattr(step, "tool_calls", None) or [])
+    if not tools:
+        return False
+    return all(str(t).startswith("blackboard_") for t in tools)
 
 
 def _has_internal_marker(lowered: str) -> bool:
@@ -101,6 +156,12 @@ def clean_final_answer(text: str) -> str:
         if p.strip() and not _has_internal_marker(p.lower())
     ]
     return "\n\n".join(kept).strip()
+
+
+def strip_final_prefix(text: str) -> str:
+    """Strip a leading ``FINAL:`` marker cleanly for human-facing sections."""
+
+    return re.sub(r"^\s*FINAL\s*:\s*", "", str(text or "").strip(), flags=re.IGNORECASE).strip()
 
 
 def collect_key_facts(state: AgentState, *, limit: int = 20) -> list[str]:
@@ -183,14 +244,17 @@ def build_writeup_pack(state: AgentState, meta: Any | None = None) -> str:
     steps = [
         step
         for step in state.steps
-        if step.reason.strip() and not is_internal_reason(step.reason)
+        if step.reason.strip()
+        and not is_internal_reason(step.reason)
+        and not _is_bookkeeping_only_step(step)
     ]
     if steps:
         rendered = []
         for step in steps[:20]:
-            tools = ", ".join(step.tool_calls) or "无"
+            tools_human = "、".join(describe_tool_call(t) for t in step.tool_calls) or "推理归纳"
+            tools_raw = ", ".join(step.tool_calls) or "无"
             rendered.append(
-                f"{step.index}. 理由: {one_line(step.reason, 400)} | 工具: {tools}"
+                f"{step.index}. 意图/发现: {one_line(step.reason, 400)} | 动作: {tools_human} ({tools_raw})"
                 f" | 观测: {one_line(step.observation, 400) or '(无)'}"
             )
         sections.append("=== 运行步骤（已过滤内部记账） ===\n" + "\n".join(rendered))
@@ -218,6 +282,27 @@ def build_writeup_pack(state: AgentState, meta: Any | None = None) -> str:
     return "\n\n".join(sections)
 
 
+def _call_writer(client: Any, llm: Any, messages: list[dict[str, str]]) -> str:
+    from vulnclaw.config.llm_utils import build_chat_completion_kwargs
+    from vulnclaw.config.text_utils import strip_think_tags
+
+    kwargs = build_chat_completion_kwargs(
+        llm,
+        messages,
+        max_tokens=min(int(getattr(llm, "max_tokens", 8000) or 8000), 8000),
+        temperature=0.3,
+    )
+    response = client.chat.completions.create(**kwargs)
+    if not response or not getattr(response, "choices", None):
+        return ""
+    choice = response.choices[0]
+    if str(getattr(choice, "finish_reason", "") or "") == "length":
+        logger.warning("writeup narrative truncated at max_tokens; using template")
+        return ""
+    raw = choice.message.content or ""
+    return strip_think_tags(raw).strip()
+
+
 def generate_writeup_narrative(
     state: AgentState,
     meta: Any | None = None,
@@ -237,42 +322,41 @@ def generate_writeup_narrative(
     try:
         pack = build_writeup_pack(state, meta)
         messages = _build_messages(state, pack)
+        writer_llm = _resolve_writer_llm(config)
         if client is None:
-            client = _default_client(config)
+            client = _default_client(config, writer_llm=writer_llm)
             if client is None:
                 return ""
-        from vulnclaw.config.llm_utils import build_chat_completion_kwargs
-
-        llm = getattr(config, "llm", None) if config is not None else None
-        if llm is None:
-            from vulnclaw.config.settings import load_config
-
-            llm = load_config().llm
-        kwargs = build_chat_completion_kwargs(
-            llm,
-            messages,
-            max_tokens=min(int(getattr(llm, "max_tokens", 8000) or 8000), 8000),
-            temperature=0.3,
-        )
-        response = client.chat.completions.create(**kwargs)
-        raw = ""
-        if response and getattr(response, "choices", None):
-            choice = response.choices[0]
-            # A truncated generation ends mid-section; the flag usually comes
-            # last, so treating it as usable would ship a half writeup.
-            if str(getattr(choice, "finish_reason", "") or "") == "length":
-                logger.warning("writeup narrative truncated at max_tokens; using template")
-                return ""
-            raw = choice.message.content or ""
-        from vulnclaw.config.text_utils import strip_think_tags
-
-        narrative = strip_think_tags(raw).strip()
+        narrative = _call_writer(client, writer_llm, messages)
+        if not narrative:
+            return ""
     except Exception as exc:  # noqa: BLE001 - a report must still be produced
         logger.warning("writeup narrative generation failed: %s", exc)
         return ""
 
     problem = validate_narrative(narrative, state)
     if problem:
+        # Try one targeted repair turn before falling back to the deterministic template.
+        try:
+            repair_messages = [
+                *messages,
+                {"role": "assistant", "content": narrative},
+                {
+                    "role": "user",
+                    "content": (
+                        f"上版正文未通过校验（原因：{problem}）。请严格依据原始材料直接修订并输出完整中文 Markdown 正文：\n"
+                        "1. 删除任何内部系统词（LOCK / ANGLE / TENSION / fact n / blackboard / gate）；\n"
+                        "2. 确保至少保留一条来自『证据索引』的合法 [eXXX] 引用，且不虚构编号；\n"
+                        "3. 若有『运行的 flag』，文末必须原样包含且不得写出额外 flag。"
+                    ),
+                },
+            ]
+            repaired = _call_writer(client, writer_llm, repair_messages)
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("writeup narrative repair failed: %s", exc)
+            repaired = ""
+        if repaired and not validate_narrative(repaired, state):
+            return repaired
         logger.warning("writeup narrative rejected (%s); falling back to template", problem)
         return ""
     return narrative
@@ -289,7 +373,7 @@ def validate_narrative(narrative: str, state: AgentState) -> str:
     text = str(narrative or "").strip()
     if len(text) < 200:
         return "too short"
-    if "all gate requirements" in text.lower():
+    if "all gate requirements" in text.lower() or _LEAKED_BOOKKEEPING_RE.search(text):
         return "contains solver bookkeeping"
 
     known_ids = {item.id for item in state.evidence}
@@ -336,7 +420,48 @@ def _narrative_enabled(config: Any | None) -> bool:
     return bool(getattr(session, "writeup_narrative", True))
 
 
-def _default_client(config: Any | None) -> Any | None:
+def _resolve_writer_llm(config: Any | None) -> Any:
+    import os
+
+    if config is None:
+        from vulnclaw.config.settings import load_config
+
+        config = load_config()
+    llm = getattr(config, "llm", None)
+    if llm is None:
+        from vulnclaw.config.settings import load_config
+
+        llm = load_config().llm
+    session = getattr(config, "session", None)
+    model_override = (
+        os.environ.get("VULNCLAW_WRITEUP_MODEL", "").strip()
+        or str(getattr(session, "writeup_model", "") or "").strip()
+    )
+    base_url_override = (
+        os.environ.get("VULNCLAW_WRITEUP_BASE_URL", "").strip()
+        or str(getattr(session, "writeup_base_url", "") or "").strip()
+    )
+    api_key_override = os.environ.get("VULNCLAW_WRITEUP_API_KEY", "").strip()
+    if not (model_override or base_url_override or api_key_override):
+        return llm
+    updates: dict[str, Any] = {}
+    if model_override:
+        updates["model"] = model_override
+    if base_url_override:
+        updates["base_url"] = base_url_override
+    if api_key_override:
+        updates["api_key"] = api_key_override
+        updates["auth_mode"] = "static"
+    if hasattr(llm, "model_copy"):
+        return llm.model_copy(update=updates)
+    from types import SimpleNamespace
+
+    attrs = dict(vars(llm))
+    attrs.update(updates)
+    return SimpleNamespace(**attrs)
+
+
+def _default_client(config: Any | None, *, writer_llm: Any | None = None) -> Any | None:
     from vulnclaw.config.settings import load_config, make_openai_client
     from vulnclaw.config.token_provider import (
         TokenResolutionError,
@@ -345,7 +470,7 @@ def _default_client(config: Any | None) -> Any | None:
     )
 
     config = config or load_config()
-    llm = getattr(config, "llm", None)
+    llm = writer_llm if writer_llm is not None else getattr(config, "llm", None)
     if llm is None or not has_llm_credentials(llm):
         return None
     try:
@@ -361,38 +486,38 @@ def _default_client(config: Any | None) -> Any | None:
 
 def _build_messages(state: AgentState, pack: str) -> list[dict[str, str]]:
     system = (
-        "你是一名 CTF 战队的技术写手。你的任务是把一次已经完成的解题运行记录"
-        "整理成人能顺畅读完的题解，而不是复述内部状态。"
+        "你是 VulnClaw 的资深安全工程师兼技术复盘写手。"
+        "你的读者是人类安全研究员，希望几分钟内看懂漏洞成因、关键判断并能动手复现，"
+        "而不是看机器内部状态流水账。"
     )
     user = (
-        "下面是一次解题运行的全部可用材料。写一篇中文 Markdown 题解。\n\n"
+        "下面是一次解题运行的全部可用材料。请据此写一篇地道、清楚、让人一眼看懂的中文 Markdown 题解。\n\n"
         f"{pack}\n\n"
-        "硬性规则：\n"
-        "1. 只能使用材料中出现的事实、工具、命令、路径、数值和 flag；材料没写的，"
-        "写『本次运行未记录』，不要推测，不要补全。\n"
-        "2. 每条技术性结论后面用 [eXXX] 标注证据编号，编号只能取自『证据索引』；"
-        "至少引用一条。\n"
-        "3. flag 必须原样抄写『运行的 flag』，不得改写大小写、补齐或换前缀；"
-        "不要写出材料之外的任何 flag 形状字符串；最后的结论段必须包含这个 flag"
-        "（但不要单独建『最终 Flag』标题，渲染器会给出独立区块）。\n"
-        "4. 不要使用 LOCK、ANGLE、fact n、gate、stall、blackboard 等内部记账词。\n"
-        "5. 脚本/命令只能原样引用材料里的内容，不要合并改写成一个『完整 exp』。\n"
-        "6. 全文控制在 1200-2200 个汉字；宁可短而实，不要为了长度重复。\n\n"
-        "输出结构（使用 ### 三级标题；不要写题目信息表；不要单独建『最终 Flag』"
-        "标题，但最后必须有一段结论写明 flag）：\n"
+        "硬性规则（违反任一条都会被自动退回）：\n"
+        "1. 只允许使用材料中出现的事实、工具、命令、路径、数值和 flag；材料没写的写『本次运行未记录』，绝不推测或补全。\n"
+        "2. 每条技术性结论后面用 [eXXX] 标注证据编号，编号只能取自『证据索引』；至少引用一条。\n"
+        "3. flag 必须原样抄写『运行的 flag』，不得改写大小写或前缀；不得写出材料之外的 flag 字符串；结尾结论段必须写明该 flag（不要单独建『最终 Flag』标题）。\n"
+        "4. 禁止使用内部控制词与机器暗号：绝对不要出现 LOCK、ANGLE、TENSION、fact n、blackboard、gate、stall、hit_angle、miss_angle、tool_calls 等字样；不要写成『调用了某工具』的流水账。\n"
+        "5. 脚本与命令只能原样引用材料里的内容，不要擅自改写拼装。\n"
+        "6. 全文控制在 900-2200 个汉字：言之有物、段落简洁，关键命令和代码放代码块，拒绝空话套话。\n\n"
+        "表达风格（对照看，切勿抄写示例里的具体数值/URL）：\n"
+        "- ❌ 坏写法（机器黑话）：`Turn 1 call fetch and http_probe_batch, hit angle sqli, LOCK n3 set, Source SQL observed, FINAL flag.`\n"
+        "- ✅ 好写法（工程师人话）：`首先检查前端页面脚本，确认查询接口实际位于 /api/?id= [e001]。"
+        "随后测试符号过滤行为，发现服务端拦截了注释符但未转义单引号与逻辑运算符，"
+        "因此构造无注释逻辑拼接条件直接带出目标行数据 [e002]。`\n"
+        "- 写作要点：以**目标系统的行为/缺陷**为主语（而不是“代理调用了某工具”）；"
+        "用『观察到了什么 → 为什么这么判断 → 采取了什么动作 → 得到什么结果』串联分析；材料里的英文调试词统一译成自然中文。\n\n"
+        "输出结构（严格使用以下 ### 三级标题；不要写题目信息表；不要单独建『最终 Flag』标题）：\n"
         "### 题目背景\n"
-        "2-4 句：这道题给了什么、要回答什么、关键约束是什么。\n"
+        "2-4 句：说清题目形态、目标是什么，并用一句话『核心突破：……』点明关键漏洞/切入点。\n"
         "### 分析路径\n"
-        "按实际顺序编号；每一步写清『观察到了什么 → 因此做了什么 → 得出什么结论』，"
-        "并解释为什么这样做（例如先做几何自洽再读文本、为什么排除某个假设）。"
-        "没有走通的分支如果材料里有记录，也要写出来并说明为什么放弃。\n"
+        "按实际推进顺序列出关键转折点；每一点写清『观察到的线索 → 判断依据 → 验证动作 → 结果与结论』。走不通并放弃的尝试也写清原因。\n"
         "### 关键证据\n"
-        "列出支撑结论的具体证据，逐条带 [eXXX] 和最短必要的摘录；不要整段粘贴原始输出。\n"
+        "用短要点说明核心结论的直接证据，每条带 [eXXX] 与最短关键摘录（不要整段粘贴原始输出）。\n"
         "### 完整解题步骤（含代码）\n"
-        "可复现的步骤序列；材料里的命令/代码原样引用。\n"
+        "整理成让人可直接按步骤复现的操作序列；材料中的脚本/命令原样放入代码块。\n"
         "### 关键坑与经验\n"
-        "只写材料中『过程纠正』或证据里明确出现的错误假设；没有就写"
-        "『本次运行未记录额外的坑』。\n"
+        "提炼材料中『过程纠正』或试错踩过的坑与规避思路；没有就写『本次运行未记录额外的坑』；最后附 1-2 句收尾总结并原样给出 flag。\n"
     )
     return [
         {"role": "system", "content": system},
