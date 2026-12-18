@@ -50,3 +50,30 @@
   - 已在 `vulnclaw/kb/updater.py` 与 `scripts/sync_recent_cves.py` 新增基于 CISA KEV + OSV/GHSA 的近期 CVE 同步脚本（支持 `--dry-run`、保留已有手写步骤）；在 `vulnclaw/agent/distiller.py` 与 `vulnclaw/orchestrator.py` 新增基于 flag/密钥脱敏与置信度/证据门控的分级自动晋升逻辑。
 - [x] **构建可复现基准题集与多轮采样评估（N ≥ 3）**
   - 已新增 `benchmarks/suite.json` 基准题集配置、`vulnclaw/agent/solver.py` `turn_metrics` token 计数透出、`scripts/replay_turn_metrics.py` token 聚合解析与 `scripts/eval_benchmark.py`（强制 `N ≥ 3` 多轮采样统计通过率/步数/token 消耗并支持基线 regression diff 对比）。
+
+---
+
+## 五、真实解题能力评估闭环（待推进）
+
+- [ ] **基准靶场编排与首批多轮基线建立（`benchmarks/baseline.json`）**
+  - 为 [`benchmarks/suite.json`](../benchmarks/suite.json) 的 6 个典型场景（GeoServer CVE-2024-36401、n8n CVE-2026-21858、SSRF 回环绕过、Nginx Alias 穿越、ThinkPHP RCE、本地 Pwn ret2libc）配套可一键启停的本地容器/轻量靶场编排；
+  - 跑完首批真实端到端 `N ≥ 3` 采样并导出 `benchmarks/baseline.json`，使 `scripts/eval_benchmark.py --baseline` 能在每次 prompt/工具改动后自动输出通过率、步数与 token 变化回归对比。
+- [ ] **真机 `turn_metrics` 遥测采集与 `TECH-DEBT.md` §B / §G 实测校准**
+  - 收集开启 `VULNCLAW_EVENT_LOG` 的真实解题运行日志，用 `scripts/replay_turn_metrics.py` 统计 `telemetry` 样本（替代 `0 telemetry / 72 proxy-only` 状态），验证收敛信号是否具备区分度；
+  - 在真实大附件取证/IR 题上复测 `evidence_view` 与附件体积阈值，校准 `TECH-DEBT.md` §G 中的预算参数避免 `token_budget_exceeded` 或误拦截。
+- [ ] **能力矩阵 `real_hit` 清零与新增能力实测**
+  - 在真实竞赛或本地还原靶机上验证 [`tests/fixtures/capabilities/manifest.yaml`](../tests/fixtures/capabilities/manifest.yaml) 中尚未命中的 5 项能力（`f5_stego`、`qr_decode`、`ocr_vision`、`cve_alias_fallback`、`exploit_intel`，补齐 `f5_stego` 测试样本），以及新增的 `tech_fingerprint` + OSV/GHSA 联动与新版人话 Writeup 渲染质量，逐项补录实测结果并将 `real_hit` 清零。
+
+---
+
+## 六、工程门禁收口与后续债务
+
+- [x] **清理 `scripts/` 静态检查积压与 `make lint` / CI 门禁割裂**
+  - 已修复 [`scripts/ab/cold_warm_pair.py`](../scripts/ab/cold_warm_pair.py) 中缺失 `target_state` 的 `F821` 运行时报错及 `scripts/`、[`launch_swarm.py`](../launch_swarm.py) 共 25 处 Ruff 问题，并将 [`.github/workflows/ci.yml`](../.github/workflows/ci.yml) 的 Ruff 步骤扩展为 `ruff check .` 与 [`Makefile`](../Makefile) 对齐。
+- [ ] **对齐工具层与 MCP 层的范围约束语义（`TECH-DEBT.md` §C）**
+  - 统一 [`vulnclaw/agent/builtin_tools.py`](../vulnclaw/agent/builtin_tools.py) 与 [`vulnclaw/mcp/_fetch_mixin.py`](../vulnclaw/mcp/_fetch_mixin.py) 的 `allowed_paths` 前缀及解码归一化逻辑；收紧 `input_analysis.py` `blocked_group_patterns` 端口边界并完善 `shell_exec.py` 多 URL / 动态变量边界处理。
+- [ ] **继续增量拆分巨型核心模块与收敛旧平台层（`TECH-DEBT.md` §A）**
+  - 按职责拆解 `vulnclaw/agent/builtin_tools.py`、`playbook.py`、`solver.py`、`cli/tui.py`；清理 `ctf_platform`/`gcs_platform` 旧工具直调路径并按需补齐 `source_snapshot_id`。
+- [ ] **补齐 Web 前端 API / SSE 与页面级自动化测试**
+  - 在 `frontend/` 为 `src/api/web.ts`、SSE 流断线恢复、任务控制台及审批卡片补充组件与交互测试。
+

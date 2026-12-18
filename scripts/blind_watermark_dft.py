@@ -32,7 +32,6 @@ Then read the PNGs with `ocr(method='llm', prompt='describe any text you see')`.
 from __future__ import annotations
 
 import argparse
-import itertools
 import sys
 from pathlib import Path
 

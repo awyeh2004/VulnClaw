@@ -23,6 +23,7 @@ sys.path.insert(0, ".")
 # script is launched from.
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from _drill_env import with_runtime_credentials  # noqa: E402
+
 from vulnclaw.ctf_platform import client as c  # noqa: E402
 
 REPO = Path(__file__).resolve().parents[2]
@@ -143,6 +144,20 @@ async def release(cid: str) -> bool:
     return False
 
 
+async def target_state(cid: str) -> str:
+    """Short status label returned by get_target after release."""
+    try:
+        payload = await c.get_target(PRACTICE, cid)
+    except Exception as exc:  # noqa: BLE001
+        return f"error:{str(exc)[:40]}"
+    node = payload.get("data") if isinstance(payload, dict) else payload
+    if node is None:
+        return "null"
+    if isinstance(node, dict):
+        return str(node.get("status") or "present")
+    return str(node)[:40]
+
+
 def save(results: list[dict]) -> None:
     Path(".test-tmp/rate-results.json").write_text(
         json.dumps(results, ensure_ascii=False, indent=1), encoding="utf-8")
@@ -182,7 +197,8 @@ async def main() -> None:
     global TOKEN
     TOKEN = c.session_token()
     if not TOKEN:
-        log("无令牌"); return
+        log("无令牌")
+        return
     results = []
     for name, cid in SIBLINGS:
         log(f"=== {name} ===")

@@ -35,6 +35,7 @@ sys.path.insert(0, ".")
 # script is launched from.
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from _drill_env import with_runtime_credentials  # noqa: E402
+
 from vulnclaw.ctf_platform import client as c  # noqa: E402
 
 REPO = Path(__file__).resolve().parents[2]

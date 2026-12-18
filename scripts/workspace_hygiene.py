@@ -203,7 +203,7 @@ def main(argv: list[str] | None = None) -> int:
         print(f"  [{tag}] {mb:8.1f} MB {d['files']:>6} files  {d['dir']}"
               + ("" if d["known"] else f"  — {d['reason']}"))
         if d["known"] and mb > 200:
-            print(f"          (large; prune when convenient)")
+            print("          (large; prune when convenient)")
     return 0 if report["ok"] else 1
 
 

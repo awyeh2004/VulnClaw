@@ -15,7 +15,6 @@ blocks XHR), full-text search, filters, and copy buttons. Drop it on a USB stick
 from __future__ import annotations
 
 import argparse
-import html
 import json
 import re
 from pathlib import Path

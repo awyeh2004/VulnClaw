@@ -45,7 +45,7 @@ jobs:
         run: npm ci
 
       - name: Ruff
-        run: ruff check vulnclaw tests
+        run: ruff check .
 
       - name: Execution boundary check
         run: python scripts/verify_execution_boundary.py

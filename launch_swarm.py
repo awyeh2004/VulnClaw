@@ -11,7 +11,6 @@ Usage:
 
 import glob
 import os
-import re
 import subprocess
 import sys
 import time
@@ -107,13 +106,13 @@ def _log_lines(path: str) -> int:
 def review(eid: str, pids: list[int], idle_rounds_max: int = 6) -> None:
     """Watch workers; kill one stuck in a dead-loop so the other continues."""
     logs = [os.path.join(WORKDIR, f"swarm_{eid}_{m}.log") for m in MODELS]
-    lines = [_log_lines(l) for l in logs]
+    lines = [_log_lines(log_path) for log_path in logs]
     idle = [0, 0]
     while True:
         time.sleep(45)
         alive = [bool(__import__("os").path.exists(f"/proc/{p}")) if sys.platform != "win32" else bool(__import__("ctypes").windll.kernel32.OpenProcess(0x1000, False, p)) for p in pids]
         # simpler alive check via Get-Process
-        new_lines = [_log_lines(l) for l in logs]
+        new_lines = [_log_lines(log_path) for log_path in logs]
         for i in range(2):
             if alive[i] is False:
                 continue
