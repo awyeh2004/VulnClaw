@@ -56,8 +56,8 @@
 ## 五、真实解题能力评估闭环（待推进）
 
 - [ ] **基准靶场编排与首批多轮基线建立（`benchmarks/baseline.json`）**
-  - 为 [`benchmarks/suite.json`](../benchmarks/suite.json) 的 6 个典型场景（GeoServer CVE-2024-36401、n8n CVE-2026-21858、SSRF 回环绕过、Nginx Alias 穿越、ThinkPHP RCE、本地 Pwn ret2libc）配套可一键启停的本地容器/轻量靶场编排；
-  - 跑完首批真实端到端 `N ≥ 3` 采样并导出 `benchmarks/baseline.json`，使 `scripts/eval_benchmark.py --baseline` 能在每次 prompt/工具改动后自动输出通过率、步数与 token 变化回归对比。
+  - 已完成：为 [`benchmarks/suite.json`](../benchmarks/suite.json) 的全部 6 个场景在 [`benchmarks/targets.py`](../benchmarks/targets.py)、[`benchmarks/pwn/ret2libc_vuln.c`](../benchmarks/pwn/ret2libc_vuln.c) 实现可一键启停的本地轻量靶场（动态 flag），并在 [`benchmarks/runner.py`](../benchmarks/runner.py) 与 [`scripts/eval_benchmark.py`](../scripts/eval_benchmark.py) 接入独立配置/状态/事件日志隔离的 `--check-targets` 与 `--run` 多轮评测闭环；
+  - 待执行：配置真实 LLM 凭据（`VULNCLAW_LLM_API_KEY`）后运行 `python scripts/eval_benchmark.py --run --trials 3 --logs-dir benchmarks/logs --output benchmarks/baseline.json` 导出首批实测基线，随后以 `--baseline` 驱动每次改动后的回归对比。
 - [ ] **真机 `turn_metrics` 遥测采集与 `TECH-DEBT.md` §B / §G 实测校准**
   - 收集开启 `VULNCLAW_EVENT_LOG` 的真实解题运行日志，用 `scripts/replay_turn_metrics.py` 统计 `telemetry` 样本（替代 `0 telemetry / 72 proxy-only` 状态），验证收敛信号是否具备区分度；
   - 在真实大附件取证/IR 题上复测 `evidence_view` 与附件体积阈值，校准 `TECH-DEBT.md` §G 中的预算参数避免 `token_budget_exceeded` 或误拦截。

@@ -158,11 +158,46 @@ def compare_with_baseline(current: dict[str, Any], baseline: dict[str, Any]) -> 
         - float(baseline.get("overall_mean_tokens", 0.0)),
         1,
     )
+    per_task: list[dict[str, Any]] = []
+    base_by_id = {
+        str(item["task_id"]): item
+        for item in (baseline.get("tasks") or [])
+        if isinstance(item, dict) and item.get("task_id")
+    }
+    for cur in current.get("tasks") or []:
+        tid = str(cur.get("task_id") or "")
+        base_item = base_by_id.get(tid)
+        if not base_item:
+            continue
+        t_delta_pass = round(
+            float(cur.get("pass_rate", 0.0)) - float(base_item.get("pass_rate", 0.0)),
+            4,
+        )
+        t_delta_steps = round(
+            float(cur.get("mean_steps", 0.0)) - float(base_item.get("mean_steps", 0.0)),
+            2,
+        )
+        t_delta_tokens = round(
+            float(cur.get("mean_tokens", 0.0)) - float(base_item.get("mean_tokens", 0.0)),
+            1,
+        )
+        per_task.append(
+            {
+                "task_id": tid,
+                "current_pass_rate": float(cur.get("pass_rate", 0.0)),
+                "baseline_pass_rate": float(base_item.get("pass_rate", 0.0)),
+                "delta_pass_rate": t_delta_pass,
+                "delta_mean_steps": t_delta_steps,
+                "delta_mean_tokens": t_delta_tokens,
+                "regressed": t_delta_pass < 0.0,
+            }
+        )
     return {
         "delta_pass_rate": delta_pass,
         "delta_mean_steps": delta_steps,
         "delta_mean_tokens": delta_tokens,
         "regressed": delta_pass < 0.0,
+        "per_task": per_task,
     }
 
 
@@ -249,12 +284,31 @@ def format_report_markdown(report: dict[str, Any], comparison: dict[str, Any] | 
     lines = [
         f"## Benchmark Evaluation ({report['suite_tasks']} tasks, {report['total_trials']} trials)",
         "",
-        f"- **Overall pass rate:** {report['overall_pass_rate'] * 100:.1f}% ({report['total_passed']}/{report['total_trials']})",
-        f"- **Mean steps:** {report['overall_mean_steps']} | **Mean tokens/trial:** {report['overall_mean_tokens']} | **Total tokens:** {report['overall_total_tokens']}",
-        "",
-        "| Task ID | Trials | Passed | Pass Rate | Mean / Median / p90 Steps | Mean Tokens |",
-        "|---------|--------|--------|-----------|---------------------------|-------------|",
     ]
+    meta = report.get("metadata") or {}
+    if meta:
+        model_label = meta.get("model") or ""
+        provider_label = meta.get("provider") or ""
+        effort_label = meta.get("reasoning_effort") or ""
+        plat_label = meta.get("platform") or ""
+        meta_bits = []
+        if provider_label or model_label:
+            meta_bits.append(f"**Model:** `{provider_label}/{model_label}`" if provider_label else f"**Model:** `{model_label}`")
+        if effort_label:
+            meta_bits.append(f"**Reasoning effort:** `{effort_label}`")
+        if plat_label:
+            meta_bits.append(f"**Platform:** `{plat_label}`")
+        if meta_bits:
+            lines.append("- " + " | ".join(meta_bits))
+    lines.extend(
+        [
+            f"- **Overall pass rate:** {report['overall_pass_rate'] * 100:.1f}% ({report['total_passed']}/{report['total_trials']})",
+            f"- **Mean steps:** {report['overall_mean_steps']} | **Mean tokens/trial:** {report['overall_mean_tokens']} | **Total tokens:** {report['overall_total_tokens']}",
+            "",
+            "| Task ID | Trials | Passed | Pass Rate | Mean / Median / p90 Steps | Mean Tokens |",
+            "|---------|--------|--------|-----------|---------------------------|-------------|",
+        ]
+    )
     for t in report.get("tasks") or []:
         lines.append(
             f"| {t['task_id']} | {t['trials']} | {t['passed_count']} | "
@@ -262,6 +316,11 @@ def format_report_markdown(report: dict[str, Any], comparison: dict[str, Any] | 
             f"{t['mean_steps']} / {t['median_steps']} / {t['p90_steps']} | "
             f"{t['mean_tokens']} |"
         )
+    skipped = meta.get("skipped_tasks") or []
+    if skipped:
+        lines.extend(["", "### Skipped Targets"])
+        for entry in skipped:
+            lines.append(f"- `{entry['task_id']}`: {entry['reason']}")
     if comparison is not None:
         lines.extend(
             [
@@ -273,32 +332,133 @@ def format_report_markdown(report: dict[str, Any], comparison: dict[str, Any] | 
                 f"- Regression detected: {comparison['regressed']}",
             ]
         )
+        per_task = comparison.get("per_task") or []
+        if per_task:
+            lines.extend(
+                [
+                    "",
+                    "| Task ID | Baseline Pass | Current Pass | Δ Pass Rate | Δ Mean Steps | Δ Mean Tokens |",
+                    "|---------|---------------|--------------|-------------|--------------|---------------|",
+                ]
+            )
+            for row in per_task:
+                lines.append(
+                    f"| {row['task_id']} | {row['baseline_pass_rate'] * 100:.1f}% | "
+                    f"{row['current_pass_rate'] * 100:.1f}% | {row['delta_pass_rate']:+.4f} | "
+                    f"{row['delta_mean_steps']:+.2f} | {row['delta_mean_tokens']:+.1f} |"
+                )
     return "\n".join(lines)
+
+
+def _filter_tasks(tasks: list[dict[str, Any]], raw_filter: str) -> list[dict[str, Any]]:
+    wanted = {item.strip() for item in str(raw_filter or "").split(",") if item.strip()}
+    if not wanted:
+        return tasks
+    selected = [t for t in tasks if str(t.get("id") or "") in wanted]
+    missing = wanted - {str(t.get("id") or "") for t in selected}
+    if missing:
+        raise ValueError(f"Unknown task id(s): {', '.join(sorted(missing))}")
+    return selected
 
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Multi-trial benchmark evaluator (N >= 3)")
     parser.add_argument("--suite", default=str(DEFAULT_SUITE_PATH), help="Benchmark suite JSON path")
     parser.add_argument("--from-logs", nargs="*", help="Event log files/dirs/globs (*.events.ndjson)")
+    parser.add_argument("--check-targets", action="store_true", help="Start and self-verify local suite targets")
+    parser.add_argument("--run", action="store_true", help="Execute live N>=3 trials against local benchmark targets")
+    parser.add_argument("--trials", type=int, default=MIN_RECOMMENDED_TRIALS, help="Trials per task (default: 3)")
+    parser.add_argument("--allow-single", action="store_true", help="Allow trials < 3 for local smoke debugging")
+    parser.add_argument("--tasks", default="", help="Comma-separated subset of suite task ids")
+    parser.add_argument("--logs-dir", default="", help="Directory to store per-trial *.events.ndjson telemetry")
+    parser.add_argument("--output", default="", help="Write aggregated JSON report (e.g. benchmarks/baseline.json)")
+    parser.add_argument("--model", default="", help="Optional LLM model override for --run (e.g. deepseekv4.1f1214)")
+    parser.add_argument("--provider", default="", help="Optional LLM provider override (e.g. deepseek, openai, zhipu)")
+    parser.add_argument("--base-url", default="", help="Optional OpenAI-compatible API base URL override")
+    parser.add_argument("--api-key-env", default="", help="Env var name holding the API key (e.g. DEEPSEEK_API_KEY)")
+    parser.add_argument(
+        "--reasoning-effort",
+        default="",
+        help="Optional reasoning_effort override (none/low/medium/high/max)",
+    )
+    parser.add_argument(
+        "--work-root",
+        default="",
+        help="Scratch root for trial sandboxes/logs (defaults to VULNCLAW_WORK_DIR or session.solve_work_root)",
+    )
+    parser.add_argument(
+        "--strict-targets",
+        action="store_true",
+        help="Fail instead of skipping OS/toolchain-incompatible targets (e.g. Linux ELF Pwn on Windows)",
+    )
+    parser.add_argument("--timeout-s", type=float, default=300.0, help="Per-trial timeout in seconds")
     parser.add_argument("--baseline", default="", help="Optional baseline JSON report for diffing")
     parser.add_argument("--json", action="store_true", help="Emit JSON report")
     args = parser.parse_args(argv)
 
-    tasks = load_suite(args.suite)
-    if not args.from_logs:
+    tasks = _filter_tasks(load_suite(args.suite), args.tasks)
+
+    if args.check_targets:
+        from benchmarks.targets import verify_all_targets
+
+        check_report = verify_all_targets(skip_missing_gcc=not args.strict_targets)
+        all_ok = all(bool(item.get("ok")) for item in check_report.values())
+        if args.json:
+            print(json.dumps({"ok": all_ok, "targets": check_report}, ensure_ascii=False, indent=2))
+        else:
+            for tid, item in check_report.items():
+                status = "SKIP" if item.get("skipped") else ("PASS" if item.get("ok") else "FAIL")
+                print(f"[{status}] {tid}: {item.get('detail', '')}")
+        return 0 if all_ok else 1
+
+    if args.run:
+        import asyncio
+
+        from benchmarks.runner import run_suite_baseline
+
+        logs_dir = Path(args.logs_dir) if args.logs_dir else None
+        work_root = Path(args.work_root) if args.work_root else None
+        try:
+            report = asyncio.run(
+                run_suite_baseline(
+                    tasks,
+                    trials=args.trials,
+                    allow_single=args.allow_single,
+                    logs_dir=logs_dir,
+                    model=args.model,
+                    provider=args.provider,
+                    base_url=args.base_url,
+                    api_key_env=args.api_key_env,
+                    reasoning_effort=args.reasoning_effort,
+                    work_root=work_root,
+                    skip_unavailable=not args.strict_targets,
+                    default_logs_to_work_root=True,
+                    timeout_s=args.timeout_s,
+                )
+            )
+        except Exception as exc:
+            print(f"[eval_benchmark] {exc}", file=sys.stderr)
+            return 2
+    elif args.from_logs:
+        report = summarize_event_logs(args.from_logs, tasks=tasks)
+    else:
         print(
             f"[eval_benchmark] loaded {len(tasks)} suite tasks from {args.suite}. "
-            "Pass --from-logs <dir_or_glob> to score recorded turn_metrics runs.",
+            "Pass --check-targets, --run, or --from-logs <dir_or_glob>.",
             file=sys.stderr,
         )
         return 0
 
-    report = summarize_event_logs(args.from_logs, tasks=tasks)
     comparison = None
     if args.baseline:
         base = json.loads(Path(args.baseline).read_text(encoding="utf-8"))
         comparison = compare_with_baseline(report, base)
         report["comparison"] = comparison
+
+    if args.output:
+        out_path = Path(args.output)
+        out_path.parent.mkdir(parents=True, exist_ok=True)
+        out_path.write_text(json.dumps(report, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
 
     if args.json:
         print(json.dumps(report, ensure_ascii=False, indent=2))

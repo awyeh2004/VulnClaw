@@ -10,6 +10,7 @@ from scripts.eval_benchmark import (
     aggregate_trials,
     compare_with_baseline,
     evaluate_suite,
+    format_report_markdown,
     load_suite,
     summarize_event_logs,
 )
@@ -84,6 +85,10 @@ async def test_evaluate_suite_enforces_min_three_trials_and_aggregates():
     diff = compare_with_baseline(report, baseline)
     assert diff["regressed"] is True
     assert diff["delta_mean_steps"] < 0
+    assert len(diff["per_task"]) == 2
+    t1_diff = next(item for item in diff["per_task"] if item["task_id"] == "t-1")
+    assert t1_diff["regressed"] is True
+    assert t1_diff["delta_pass_rate"] < 0
 
 
 def test_summarize_event_logs_and_cli_baseline_diff(tmp_path: Path, capsys):
@@ -131,3 +136,26 @@ def test_summarize_event_logs_recurses_into_nested_run_dirs(tmp_path: Path):
     rep = summarize_event_logs([str(tmp_path)], tasks=load_suite())
     assert rep["total_trials"] == 1
     assert rep["tasks"][0]["task_id"] == "bench-n8n-cve-2026-21858"
+
+
+def test_format_report_markdown_renders_metadata_skipped_and_per_task_diff():
+    cur = aggregate_trials(
+        [TrialResult(task_id="t-1", trial=1, passed=True, steps=4, total_tokens=1200)]
+    )
+    cur["metadata"] = {
+        "provider": "deepseek",
+        "model": "deepseekv4.1f1214",
+        "reasoning_effort": "none",
+        "platform": "win32",
+        "skipped_tasks": [{"task_id": "bench-pwn-local-ret2libc", "reason": "Linux only"}],
+    }
+    base = aggregate_trials(
+        [TrialResult(task_id="t-1", trial=1, passed=False, steps=8, total_tokens=2000)]
+    )
+    comp = compare_with_baseline(cur, base)
+    md = format_report_markdown(cur, comp)
+    assert "deepseek/deepseekv4.1f1214" in md
+    assert "Skipped Targets" in md
+    assert "bench-pwn-local-ret2libc" in md
+    assert "Baseline Pass" in md
+    assert "| t-1 |" in md
