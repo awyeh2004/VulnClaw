@@ -24,8 +24,8 @@ from typing import Any, Optional
 
 from rich.console import Console
 
-from vulnclaw.config.schema import MCPServerConfig, MCPTransportConfig, VulnClawConfig
 from vulnclaw.config.profile import profile_dir, profile_file
+from vulnclaw.config.schema import MCPServerConfig, MCPTransportConfig, VulnClawConfig
 from vulnclaw.config.settings import (
     CONFIG_DIR,
     apply_provider_preset,

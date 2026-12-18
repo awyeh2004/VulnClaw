@@ -241,7 +241,6 @@ class TestSolverExperienceAndSync:
 
         from vulnclaw.intel import cve as cve_mod
         from vulnclaw.intel import exploit_intel as ei
-        from vulnclaw.kb import updater as updater_mod
 
         today = datetime.now(timezone.utc).strftime("%Y-%m-%d")
 
