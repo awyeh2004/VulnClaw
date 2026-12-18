@@ -52,6 +52,12 @@ class CoordinatorRequestError(CoordinatorError):
     later spooled write behind it.
     """
 
+    def __init__(self, message: str, *, status_code: int = 0) -> None:
+        super().__init__(message)
+        #: HTTP status of the rejection (0 when constructed without one). The
+        #: findings compatibility fallback keys on 422.
+        self.status_code = int(status_code or 0)
+
 
 class CoordinatorClient:
     def __init__(
@@ -75,6 +81,8 @@ class CoordinatorClient:
 
             spool_dir = profile_dir(CONFIG_DIR, "coordinator_spool")
         self.spool_dir = Path(spool_dir)
+        self._server_version: int | None = None
+        self._health_probed = False
         self._client = httpx.Client(
             base_url=self.base_url,
             headers={"Authorization": f"Bearer {self.token}"},
@@ -105,7 +113,7 @@ class CoordinatorClient:
             # spooled; every other 4xx is a permanent rejection of this request.
             if response.status_code >= 500 or response.status_code in (408, 425, 429):
                 raise CoordinatorUnavailable(message)
-            raise CoordinatorRequestError(message)
+            raise CoordinatorRequestError(message, status_code=response.status_code)
         if not response.content:
             return None
         return response.json()
@@ -118,6 +126,40 @@ class CoordinatorClient:
 
     def __exit__(self, *exc) -> None:
         self.close()
+
+    # ── protocol version ────────────────────────────────────────────────────
+
+    def server_version(self) -> int | None:
+        """Cached ``GET /health`` protocol version; ``None`` when unknown.
+
+        Probed at most once per client instance: an unreachable board, a proxy
+        that hides ``/health``, an old board without it or a non-JSON body all
+        count as "unknown" and fall back to digest-only findings with the 422
+        compatibility retry. A board that advertises v1 keeps working through
+        the pre-digest ``flag`` field instead.
+        """
+        if self._health_probed:
+            return self._server_version
+        self._health_probed = True
+        try:
+            raw = self._call("GET", "/health")
+        except (CoordinatorError, CoordinatorUnavailable, ValueError):
+            return None
+        version = raw.get("version") if isinstance(raw, dict) else None
+        if isinstance(version, int) and not isinstance(version, bool) and version > 0:
+            self._server_version = version
+        return self._server_version
+
+    def _legacy_findings_mode(self) -> bool:
+        version = self.server_version()
+        return version is not None and version < 2
+
+    @staticmethod
+    def _legacy_findings_payload(payload: dict[str, Any], flag: str) -> dict[str, Any]:
+        """The pre-digest v1 findings body: ``flag`` instead of ``flag_sha256``."""
+        legacy = {key: value for key, value in payload.items() if key != "flag_sha256"}
+        legacy["flag"] = flag
+        return legacy
 
     # ── challenges ─────────────────────────────────────────────────────────
 
@@ -231,8 +273,27 @@ class CoordinatorClient:
             "submitted_by": self.owner,
             "accepted": accepted,
         }
+        version = self.server_version()
+        legacy_mode = version is not None and version < 2
+        wire = self._legacy_findings_payload(payload, cleaned) if legacy_mode else payload
         try:
-            result = self._call("POST", "/findings", payload) or {}
+            try:
+                result = self._call("POST", "/findings", wire) or {}
+            except CoordinatorRequestError as exc:
+                # A board that does not advertise a version (e.g. a proxy hides
+                # /health) but rejects digest-only with 422 is a pre-digest v1
+                # server: retry once with its legacy body and remember it. An
+                # explicit v2 (or v1) board never takes this path, so a v2
+                # validation error cannot leak the plaintext flag.
+                if legacy_mode or version is not None or exc.status_code != 422:
+                    raise
+                result = (
+                    self._call(
+                        "POST", "/findings", self._legacy_findings_payload(payload, cleaned)
+                    )
+                    or {}
+                )
+                self._server_version = 1
             self.flush_spool()
             return result
         except CoordinatorUnavailable as exc:
@@ -280,6 +341,11 @@ class CoordinatorClient:
             except Exception:
                 path.unlink(missing_ok=True)
                 continue
+            # Keep the legacy plaintext flag in memory only; the file on disk is
+            # scrubbed below before any retry, so it never survives this call.
+            legacy_flag = ""
+            if endpoint == "findings" and isinstance(payload, dict):
+                legacy_flag = str(payload.get("flag") or "").strip()
             sanitized = self._sanitize_spool_payload(endpoint, payload)
             if sanitized is not payload:
                 payload = sanitized
@@ -293,8 +359,33 @@ class CoordinatorClient:
                     tmp.replace(path)
                 except OSError:
                     pass
+            wire = payload
+            if (
+                endpoint == "findings"
+                and legacy_flag
+                and "flag" not in payload
+                and self._legacy_findings_mode()
+            ):
+                wire = self._legacy_findings_payload(payload, legacy_flag)
             try:
-                self._call("POST", f"/{endpoint}", payload)
+                try:
+                    self._call("POST", f"/{endpoint}", wire)
+                except CoordinatorRequestError as exc:
+                    can_fallback = (
+                        endpoint == "findings"
+                        and legacy_flag
+                        and "flag" not in wire
+                        and exc.status_code == 422
+                        and self.server_version() is None
+                    )
+                    if not can_fallback:
+                        raise
+                    self._call(
+                        "POST",
+                        f"/{endpoint}",
+                        self._legacy_findings_payload(payload, legacy_flag),
+                    )
+                    self._server_version = 1
             except CoordinatorRequestError:
                 # The board rejected this entry permanently (bad payload or a
                 # pre-digest server). Quarantine it so it cannot head-of-line

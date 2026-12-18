@@ -286,9 +286,10 @@ def test_rejected_finding_is_not_spooled(tmp_path):
         spool_dir=tmp_path,
         transport=httpx.MockTransport(handler),
     )
-    with pytest.raises(CoordinatorRequestError):
+    with pytest.raises(CoordinatorRequestError) as exc_info:
         client.record_finding("cratectf{x}", challenge_key="ctfd:281")
     client.close()
+    assert exc_info.value.status_code == 422
     assert list(tmp_path.glob("*.json")) == []
 
 
@@ -330,4 +331,224 @@ def test_flush_spool_quarantines_rejected_entry_and_continues(tmp_path):
     client.close()
     assert list(spool.glob("*.json")) == []
     assert (spool / "1-findings.json.rejected").exists()
+
+
+# ── protocol compatibility (digest-only v2 client vs pre-digest v1 board) ──
+
+
+def test_v2_server_gets_digest_only(tmp_path):
+    from vulnclaw.coordinator.models import flag_hash
+
+    seen: list[tuple[str, dict | None]] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/health":
+            seen.append(("health", None))
+            return httpx.Response(200, json={"ok": True, "version": 2})
+        body = json.loads(request.content.decode("utf-8"))
+        seen.append(("findings", body))
+        return httpx.Response(200, json={"recorded": True, "duplicate_of": None})
+
+    client = CoordinatorClient(
+        "http://board.test",
+        TOKEN,
+        owner="a@b",
+        spool_dir=tmp_path,
+        transport=httpx.MockTransport(handler),
+    )
+    try:
+        assert client.record_finding("cratectf{one}", challenge_key="ctfd:281")["recorded"]
+        client.record_finding("cratectf{two}", challenge_key="ctfd:281")
+    finally:
+        client.close()
+
+    # /health is probed once per client instance; findings stay digest-only.
+    assert [name for name, _ in seen] == ["health", "findings", "findings"]
+    assert all("flag" not in body for _, body in seen[1:])
+    assert seen[1][1]["flag_sha256"] == flag_hash("cratectf{one}")
+
+
+def test_v1_server_gets_legacy_flag_directly(tmp_path):
+    posts: list[dict] = []
+    health_calls = 0
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        nonlocal health_calls
+        if request.url.path == "/health":
+            health_calls += 1
+            return httpx.Response(200, json={"ok": True, "version": 1})
+        posts.append(json.loads(request.content.decode("utf-8")))
+        return httpx.Response(200, json={"recorded": True, "duplicate_of": None})
+
+    client = CoordinatorClient(
+        "http://board.test",
+        TOKEN,
+        owner="a@b",
+        spool_dir=tmp_path,
+        transport=httpx.MockTransport(handler),
+    )
+    try:
+        client.record_finding("cratectf{legacy}", challenge_key="ctfd:281")
+    finally:
+        client.close()
+
+    assert health_calls == 1
+    assert len(posts) == 1
+    assert posts[0]["flag"] == "cratectf{legacy}"
+    assert "flag_sha256" not in posts[0]
+
+
+def test_unknown_version_falls_back_to_legacy_on_422(tmp_path):
+    posts: list[dict] = []
+    health_calls = 0
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        nonlocal health_calls
+        if request.url.path == "/health":
+            health_calls += 1
+            return httpx.Response(404, json={"detail": "Not Found"})
+        body = json.loads(request.content.decode("utf-8"))
+        posts.append(body)
+        if "flag" not in body:
+            return httpx.Response(
+                422,
+                json={
+                    "detail": [
+                        {"type": "missing", "loc": ["body", "flag"], "msg": "Field required"}
+                    ]
+                },
+            )
+        return httpx.Response(200, json={"recorded": True, "duplicate_of": None})
+
+    client = CoordinatorClient(
+        "http://board.test",
+        TOKEN,
+        owner="a@b",
+        spool_dir=tmp_path,
+        transport=httpx.MockTransport(handler),
+    )
+    try:
+        assert client.record_finding("cratectf{old}", challenge_key="ctfd:281")["recorded"]
+        assert client.record_finding("cratectf{old2}", challenge_key="ctfd:281")["recorded"]
+        assert client.server_version() == 1
+    finally:
+        client.close()
+
+    assert health_calls == 1
+    # 1st finding: digest-only rejected, retried with the legacy flag;
+    # 2nd finding: legacy body sent directly (the board is remembered as v1).
+    assert [("flag" in body) for body in posts] == [False, True, True]
+    assert posts[1]["flag"] == "cratectf{old}"
+    assert posts[2]["flag"] == "cratectf{old2}"
+    assert "flag_sha256" not in posts[2]
+
+
+def test_v2_422_does_not_leak_plaintext_flag(tmp_path):
+    posts: list[dict] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/health":
+            return httpx.Response(200, json={"ok": True, "version": 2})
+        posts.append(json.loads(request.content.decode("utf-8")))
+        return httpx.Response(422, json={"detail": "bad payload"})
+
+    client = CoordinatorClient(
+        "http://board.test",
+        TOKEN,
+        owner="a@b",
+        spool_dir=tmp_path,
+        transport=httpx.MockTransport(handler),
+    )
+    try:
+        with pytest.raises(CoordinatorRequestError):
+            client.record_finding("cratectf{nope}", challenge_key="ctfd:281")
+    finally:
+        client.close()
+
+    assert len(posts) == 1
+    assert "flag" not in posts[0]
+
+
+def test_flush_spool_legacy_plaintext_entry_works_with_v1_server(tmp_path):
+    spool = tmp_path / "spool"
+    spool.mkdir()
+    spool_file = spool / "1-findings.json"
+    spool_file.write_text(
+        json.dumps(
+            {
+                "endpoint": "findings",
+                "payload": {"flag": "cratectf{legacy}", "challenge_key": "ctfd:281"},
+            }
+        ),
+        encoding="utf-8",
+    )
+    posts: list[dict] = []
+    disk_plaintext: list[bool] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/health":
+            return httpx.Response(200, json={"ok": True, "version": 1})
+        # The plaintext must already be scrubbed from disk before the retry.
+        disk_plaintext.append("cratectf{legacy}" in spool_file.read_text(encoding="utf-8"))
+        posts.append(json.loads(request.content.decode("utf-8")))
+        return httpx.Response(200, json={"recorded": True})
+
+    client = CoordinatorClient(
+        "http://board.test",
+        TOKEN,
+        owner="a@b",
+        spool_dir=spool,
+        transport=httpx.MockTransport(handler),
+    )
+    try:
+        assert client.flush_spool() == 1
+    finally:
+        client.close()
+
+    assert disk_plaintext == [False]
+    assert len(posts) == 1
+    assert posts[0]["flag"] == "cratectf{legacy}"
+    assert list(spool.glob("*.json")) == []
+    assert list(spool.glob("*.rejected")) == []
+
+
+def test_flush_spool_legacy_entry_falls_back_when_version_unknown(tmp_path):
+    spool = tmp_path / "spool"
+    spool.mkdir()
+    (spool / "1-findings.json").write_text(
+        json.dumps(
+            {
+                "endpoint": "findings",
+                "payload": {"flag": "cratectf{legacy2}", "challenge_key": "ctfd:281"},
+            }
+        ),
+        encoding="utf-8",
+    )
+    posts: list[dict] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/health":
+            return httpx.Response(404, json={"detail": "Not Found"})
+        body = json.loads(request.content.decode("utf-8"))
+        posts.append(body)
+        if "flag" not in body:
+            return httpx.Response(422, json={"detail": "flag field required"})
+        return httpx.Response(200, json={"recorded": True})
+
+    client = CoordinatorClient(
+        "http://board.test",
+        TOKEN,
+        owner="a@b",
+        spool_dir=spool,
+        transport=httpx.MockTransport(handler),
+    )
+    try:
+        assert client.flush_spool() == 1
+    finally:
+        client.close()
+
+    assert [("flag" in body) for body in posts] == [False, True]
+    assert posts[1]["flag"] == "cratectf{legacy2}"
+    assert list(spool.glob("*.json")) == []
+    assert list(spool.glob("*.rejected")) == []
 

@@ -208,6 +208,12 @@ def test_invalid_digest_is_a_400_not_a_500(client):
     assert response.status_code == 400
 
 
+def test_health_reports_api_version(client):
+    response = client.get("/health", headers=auth())
+    assert response.status_code == 200
+    assert response.json() == {"ok": True, "version": 2}
+
+
 # ── board ──────────────────────────────────────────────────────────────────
 
 

@@ -229,6 +229,12 @@ vulnclaw coordinator flag "cratectf{...}" --key ctfd:281
 
 只上传 `sha256`，明文不落库（测试里直接断言 db 文件搜不到明文）。
 
+**新旧版本兼容**：`/health` 返回 `{"ok": true, "version": N}`。客户端首次写
+findings 时按 `version` 协商：v2+ 只发 `flag_sha256`；v1 直接发旧的 `flag` 字段；
+版本未知（例如代理隐藏 `/health`）先发摘要，被 422 拒绝时再用明文重试一次并记住
+该服务端。旧格式 spool 里残留的明文 `flag` 会在补投前先从磁盘擦除，只在内存中
+用于本次重试。
+
 ---
 
 ## 五、降级与故障
