@@ -26,8 +26,11 @@ from pathlib import Path
 from typing import Any, Awaitable, Callable
 
 ROOT = Path(__file__).resolve().parent.parent
-if str(ROOT) not in sys.path:
-    sys.path.insert(0, str(ROOT))
+# Move ROOT to the front even if an editable-install .pth already appended it to
+# sys.path, otherwise a site-packages ``scripts`` package shadows this one.
+if str(ROOT) in sys.path:
+    sys.path.remove(str(ROOT))
+sys.path.insert(0, str(ROOT))
 
 from scripts.replay_turn_metrics import replay_file  # noqa: E402
 
@@ -396,7 +399,11 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--json", action="store_true", help="Emit JSON report")
     args = parser.parse_args(argv)
 
-    tasks = _filter_tasks(load_suite(args.suite), args.tasks)
+    try:
+        tasks = _filter_tasks(load_suite(args.suite), args.tasks)
+    except ValueError as exc:
+        print(f"[eval_benchmark] {exc}", file=sys.stderr)
+        return 2
 
     if args.check_targets:
         from benchmarks.targets import verify_all_targets

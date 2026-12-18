@@ -869,7 +869,11 @@ def verify_all_targets(*, skip_missing_gcc: bool = True) -> dict[str, dict[str, 
         if not supported and skip_missing_gcc:
             report[task_id] = {"ok": True, "skipped": True, "detail": reason}
             continue
-        with start_target(task_id) as running:
-            ok, detail = check_target_health_and_flag(running)
-            report[task_id] = {"ok": ok, "skipped": False, "detail": detail}
+        try:
+            with start_target(task_id) as running:
+                ok, detail = check_target_health_and_flag(running)
+        except TargetUnavailableError as exc:
+            report[task_id] = {"ok": False, "skipped": False, "detail": str(exc)}
+            continue
+        report[task_id] = {"ok": ok, "skipped": False, "detail": detail}
     return report

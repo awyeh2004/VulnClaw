@@ -138,6 +138,26 @@ def test_summarize_event_logs_recurses_into_nested_run_dirs(tmp_path: Path):
     assert rep["tasks"][0]["task_id"] == "bench-n8n-cve-2026-21858"
 
 
+def test_cli_rejects_unknown_task_id(capsys):
+    rc = eval_main(["--run", "--allow-single", "--trials", "1", "--tasks", "bench-nope"])
+    assert rc == 2
+    assert "Unknown task id" in capsys.readouterr().err
+
+
+def test_verify_all_targets_strict_marks_unavailable_targets(monkeypatch):
+    import benchmarks.targets as targets_mod
+
+    def fake_supported(task_id: str) -> tuple[bool, str]:
+        if task_id == "bench-pwn-local-ret2libc":
+            return False, "requires Linux + gcc"
+        return True, ""
+
+    monkeypatch.setattr(targets_mod, "is_target_supported", fake_supported)
+    report = targets_mod.verify_all_targets(skip_missing_gcc=False)
+    assert report["bench-pwn-local-ret2libc"]["ok"] is False
+    assert "requires Linux" in report["bench-pwn-local-ret2libc"]["detail"]
+
+
 def test_format_report_markdown_renders_metadata_skipped_and_per_task_diff():
     cur = aggregate_trials(
         [TrialResult(task_id="t-1", trial=1, passed=True, steps=4, total_tokens=1200)]
