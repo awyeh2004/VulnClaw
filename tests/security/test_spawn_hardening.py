@@ -210,3 +210,105 @@ class TestWindowsTreeKill:
                 capture_output=True,
                 check=False,
             )
+
+
+class TestHiddenConsoleWindows:
+    """Detached solver children must not flash console windows (Windows)."""
+
+    def test_helper_returns_create_no_window_on_windows(self):
+        from vulnclaw.utils.subprocess_text import hidden_console_creationflags
+
+        flags = hidden_console_creationflags()
+        if os.name == "nt":
+            assert flags & getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000)
+        else:
+            assert flags == 0
+
+    @windows_only
+    def test_run_text_defaults_creationflags(self, monkeypatch):
+        from vulnclaw.utils import subprocess_text
+
+        seen = {}
+
+        def fake_run(argv, **kwargs):
+            seen.update(kwargs)
+            return subprocess.CompletedProcess(argv, 0, "ok", "")
+
+        monkeypatch.setattr(subprocess_text.subprocess, "run", fake_run)
+        subprocess_text.run_text(["echo", "hi"])
+        assert seen["creationflags"] & subprocess.CREATE_NO_WINDOW
+
+    @windows_only
+    def test_spawn_captured_uses_create_no_window(self, monkeypatch):
+        import vulnclaw.agent.builtin_tools as builtin_tools
+        from vulnclaw.agent.tools import shell_exec
+
+        seen = {}
+
+        class FakeProc:
+            pid = 4242
+            returncode = 0
+            stdout = None
+            stderr = None
+            stdin = None
+
+            def communicate(self, timeout=None):
+                return (b"ok", b"")
+
+            def wait(self, timeout=None):
+                return 0
+
+        def fake_popen(argv, **kwargs):
+            seen.update(kwargs)
+            return FakeProc()
+
+        monkeypatch.setattr(shell_exec.subprocess, "Popen", fake_popen)
+        monkeypatch.setattr(builtin_tools, "_create_windows_kill_job", lambda proc: None)
+        rc, out, err, timed_out = _spawn_captured(
+            [sys.executable, "-c", "print('x')"], cwd=os.getcwd(), timeout_s=5
+        )
+        assert rc == 0 and out == "ok" and not timed_out
+        assert seen.get("creationflags", 0) & subprocess.CREATE_NO_WINDOW
+
+    @windows_only
+    def test_bg_run_uses_create_no_window(self, monkeypatch):
+        import vulnclaw.agent.builtin_tools as builtin_tools
+
+        seen = {}
+
+        class FakeCompleted:
+            returncode = 0
+            stdout = "done"
+            stderr = ""
+
+        def fake_run(cmd, **kwargs):
+            seen.update(kwargs)
+            return FakeCompleted()
+
+        monkeypatch.setattr(builtin_tools.subprocess, "run", fake_run)
+        monkeypatch.setitem(
+            builtin_tools._bg_tasks,
+            "__no_window_test__",
+            {"status": "running", "started": time.time(), "seq": 0},
+        )
+        builtin_tools._bg_run("__no_window_test__", ["cmd", "/c", "echo", "hi"], 5)
+        try:
+            assert builtin_tools._bg_tasks["__no_window_test__"]["status"] == "finished"
+        finally:
+            builtin_tools._bg_tasks.pop("__no_window_test__", None)
+        assert seen.get("creationflags", 0) & subprocess.CREATE_NO_WINDOW
+
+    @windows_only
+    def test_run_subprocess_capture_uses_create_no_window(self, monkeypatch):
+        from vulnclaw.agent.tools import subprocess_util
+
+        seen = {}
+
+        def fake_run(cmd, **kwargs):
+            seen.update(kwargs)
+            return subprocess.CompletedProcess(cmd, 0, "ok", "")
+
+        monkeypatch.setattr(subprocess, "run", fake_run)
+        result = subprocess_util.run_subprocess_capture(["echo", "hi"])
+        assert result["success"] is True
+        assert seen.get("creationflags", 0) & subprocess.CREATE_NO_WINDOW

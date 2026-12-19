@@ -27,6 +27,8 @@ def run_subprocess_capture(
     """
     import subprocess
 
+    from vulnclaw.utils.subprocess_text import hidden_console_creationflags
+
     try:
         proc = subprocess.run(
             cmd,
@@ -37,6 +39,7 @@ def run_subprocess_capture(
             encoding=encoding,
             errors=errors,
             timeout=timeout,
+            creationflags=hidden_console_creationflags(),
         )
         return {
             "success": proc.returncode == 0,

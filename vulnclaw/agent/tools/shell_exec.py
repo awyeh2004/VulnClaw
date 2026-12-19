@@ -19,6 +19,8 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 from urllib.parse import urlparse
 
+from vulnclaw.utils.subprocess_text import hidden_console_creationflags
+
 if TYPE_CHECKING:
     from vulnclaw.agent.agent_context import AgentContext
 
@@ -467,6 +469,10 @@ def _spawn_captured(
     new_session = os.name != "nt"
     if new_session:
         popen_kwargs["start_new_session"] = True
+    else:
+        # A detached solver has no console of its own; without CREATE_NO_WINDOW
+        # every python/powershell/cmd child pops up a fresh console window.
+        popen_kwargs["creationflags"] = hidden_console_creationflags()
 
     proc = subprocess.Popen(argv, **popen_kwargs)
     process_group_id = proc.pid if new_session else None
@@ -658,6 +664,7 @@ def _kill_process_tree(
                 capture_output=True,
                 timeout=10,
                 check=False,
+                creationflags=hidden_console_creationflags(),
             )
             if result.returncode == 0:
                 return

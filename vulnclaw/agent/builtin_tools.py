@@ -2937,6 +2937,8 @@ def _bg_run(task_id: str, cmd: list[str], timeout: int) -> None:
     """Background worker: run subprocess, capture output, update task state."""
     import subprocess as _sp
 
+    from vulnclaw.utils.subprocess_text import hidden_console_creationflags
+
     try:
         proc = _sp.run(
             cmd,
@@ -2945,6 +2947,7 @@ def _bg_run(task_id: str, cmd: list[str], timeout: int) -> None:
             encoding="utf-8",
             errors="replace",
             timeout=timeout,
+            creationflags=hidden_console_creationflags(),
         )
         with _bg_lock:
             _bg_tasks[task_id]["status"] = "finished"

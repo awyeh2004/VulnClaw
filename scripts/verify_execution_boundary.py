@@ -104,12 +104,13 @@ ALLOWED_SPAWN_SITES: dict[str, dict[str, object]] = {
         "purpose": "shared gated process runner for shell/python/PHP execution "
                    "(moved from builtin_tools.py in the tools/ split; body unchanged)",
     },
-    "vulnclaw/agent/tools/shell_exec.py:_kill_process_tree:subprocess.run:0d8fbefe": {
+    "vulnclaw/agent/tools/shell_exec.py:_kill_process_tree:subprocess.run:23ceba66": {
         "count": 1,
         "purpose": "fixed Windows taskkill fallback for the gated process runner "
-                   "(moved from builtin_tools.py in the tools/ split; body unchanged)",
+                   "(moved from builtin_tools.py in the tools/ split; creationflags="
+                   "CREATE_NO_WINDOW on Windows so the timeout path stays windowless)",
     },
-    "vulnclaw/agent/builtin_tools.py:_bg_run:subprocess.run:f04864d1": {
+    "vulnclaw/agent/builtin_tools.py:_bg_run:subprocess.run:4f2465b7": {
         "count": 1,
         # model-reachable: reached from bg_launch, which is now gated. THIS ENTRY IS
         # THE POINT OF THE ROUND THAT ADDED IT: the site was invisible because the
@@ -117,7 +118,8 @@ ALLOWED_SPAWN_SITES: dict[str, dict[str, object]] = {
         # reported "all spawn sites reviewed" while an unreviewed one existed. The
         # scanner now resolves import aliases; this key is what it then demanded.
         "purpose": "background runner for the gated bg_launch path; argv is the "
-                   "validated brute-force/pure-computation command",
+                   "validated brute-force/pure-computation command (creationflags="
+                   "CREATE_NO_WINDOW on Windows so detached runs stay windowless)",
     },
     "vulnclaw/agent/tools/nmap.py:execute_nmap:run_text:23791bbb": {
         "count": 1,
@@ -140,10 +142,11 @@ ALLOWED_SPAWN_SITES: dict[str, dict[str, object]] = {
                    "behind the ExecutionGate in execute_nmap (approval precedes the "
                    "first spawn and the de-escalated retry)",
     },
-    "vulnclaw/agent/tools/subprocess_util.py:run_subprocess_capture:subprocess.run:f57fafd0": {
+    "vulnclaw/agent/tools/subprocess_util.py:run_subprocess_capture:subprocess.run:1eaec9c2": {
         "count": 1,
         "purpose": "run_subprocess_capture helper used by the pyc-analyze tool "
-                   "(moved from builtin_tools.py in the tools/ split; body unchanged)",
+                   "(moved from builtin_tools.py in the tools/ split; creationflags="
+                   "CREATE_NO_WINDOW on Windows so detached runs stay windowless)",
     },
     "vulnclaw/report/verifier.py:VerifierExecutor.execute_poc:run_text:90b02123": {
         "count": 1,

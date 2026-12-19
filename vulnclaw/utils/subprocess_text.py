@@ -42,10 +42,31 @@ guessing is exactly the bug.
 
 from __future__ import annotations
 
+import os
 import subprocess
 from typing import Any
 
-__all__ = ["run_text", "combine_output", "CHILD_ENCODING"]
+__all__ = [
+    "run_text",
+    "combine_output",
+    "hidden_console_creationflags",
+    "CHILD_ENCODING",
+]
+
+
+def hidden_console_creationflags() -> int:
+    """Return ``CREATE_NO_WINDOW`` on Windows, 0 elsewhere.
+
+    A solver launched detached has no console of its own, so every
+    console-subsystem child (python.exe, powershell.exe, cmd.exe) gets a brand
+    new visible console window. ``CREATE_NO_WINDOW`` starts the child on an
+    invisible console instead; its descendants inherit that hidden console, so
+    nested spawns stay hidden too. POSIX rejects non-zero ``creationflags``,
+    hence the 0 default.
+    """
+    if os.name != "nt":
+        return 0
+    return int(getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000))
 
 #: The codec every child of this process is asked for. See module docstring.
 CHILD_ENCODING = "utf-8"
@@ -71,6 +92,9 @@ def run_text(
     kwargs.pop("errors", None)
     if not any(k in kwargs for k in ("capture_output", "stdout", "stderr")):
         kwargs["capture_output"] = True
+    # Keep console children (python, powershell, cmd, nmap...) out of sight when
+    # the parent runs detached; callers can still override explicitly.
+    kwargs.setdefault("creationflags", hidden_console_creationflags())
     return subprocess.run(  # noqa: S603 - argv comes from the caller by design
         argv,
         text=True,
