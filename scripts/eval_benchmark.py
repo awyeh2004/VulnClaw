@@ -52,6 +52,7 @@ class TrialResult:
     duration_s: float = 0.0
     stop_reason: str = ""
     telemetry: bool = True
+    trap_hits: list[str] = field(default_factory=list)
 
     def __post_init__(self) -> None:
         if not self.total_tokens and (self.prompt_tokens or self.completion_tokens):

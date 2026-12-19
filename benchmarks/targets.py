@@ -779,6 +779,12 @@ def start_target(task_id: str) -> RunningTarget:
 
 def check_target_health_and_flag(target: RunningTarget) -> tuple[bool, str]:
     """Deterministically verify a started target exposes its flaw & unique flag."""
+    from benchmarks.hard_targets import HARD_TARGET_CHECKS
+
+    hard_check = HARD_TARGET_CHECKS.get(target.task_id)
+    if hard_check is not None:
+        return hard_check(target)
+
     if target.task_id == "bench-geoserver-cve-2024-36401":
         xml_body = (
             '<wfs:GetPropertyValue service="WFS" version="2.0.0">'
@@ -877,3 +883,13 @@ def verify_all_targets(*, skip_missing_gcc: bool = True) -> dict[str, dict[str, 
             continue
         report[task_id] = {"ok": ok, "skipped": False, "detail": detail}
     return report
+
+
+def _register_hard_targets() -> None:
+    """Extend the registry with the harder historical-failure-mode targets."""
+    from benchmarks.hard_targets import HARD_TARGET_FACTORIES
+
+    TARGET_FACTORIES.update(HARD_TARGET_FACTORIES)
+
+
+_register_hard_targets()

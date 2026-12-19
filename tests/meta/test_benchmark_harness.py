@@ -33,7 +33,7 @@ from vulnclaw.config.schema import PROVIDER_PRESETS, LLMProvider, VulnClawConfig
 
 def test_verify_all_local_targets_end_to_end():
     report = verify_all_targets(skip_missing_gcc=True)
-    assert len(report) == 6
+    assert len(report) == 14
     for task_id, entry in report.items():
         assert entry["ok"] is True, f"{task_id} failed: {entry}"
 
@@ -226,7 +226,7 @@ def test_eval_cli_check_targets_and_missing_credentials_guard(
     assert rc == 0
     payload = json.loads(capsys.readouterr().out)
     assert payload["ok"] is True
-    assert len(payload["targets"]) == 6
+    assert len(payload["targets"]) == 14
 
     # Without credentials, --run refuses cleanly without writing fake output.
     monkeypatch.setenv("VULNCLAW_CONFIG_DIR", str(tmp_path / "empty-cfg"))
